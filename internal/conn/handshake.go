@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"sync"
 	"time"
@@ -403,9 +404,15 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		if peerMeta == nil {
 			peerMeta = wire.Metadata{}
 		}
+		// CURVE carries each frame inside a larger MESSAGE command; the limit
+		// is on the frame itself.
+		maxBody := cfg.maxFrameBodySize
+		if mech.Name() == "CURVE" && maxBody <= math.MaxInt64-curveMessageOverhead {
+			maxBody += curveMessageOverhead
+		}
 		c = &Conn{
 			raw:      raw,
-			fr:       wire.NewFrameReader(bufio.NewReader(raw), wire.WithMaxBodySize(cfg.maxFrameBodySize)),
+			fr:       wire.NewFrameReader(bufio.NewReader(raw), wire.WithMaxBodySize(maxBody)),
 			fw:       fw,
 			mech:     mech,
 			peerMeta: peerMeta,

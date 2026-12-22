@@ -14,6 +14,10 @@ type config struct {
 const (
 	defaultMaxMetadataSize         = 8 * 1024
 	defaultMaxHandshakeCommandSize = 64 * 1024
+
+	// curveMessageOverhead is what a MESSAGE command adds to the frame it
+	// carries: name (1+7), nonce (8), flags (1) and box authenticator (16).
+	curveMessageOverhead = 33
 )
 
 // newConfig builds a config from defaults plus opts. Each Option

@@ -41,6 +41,7 @@ type socketConfig struct {
 	zapDomain        string
 	monitorCh        chan<- SocketEvent // non-nil when WithMonitor is used
 	linger           time.Duration      // how long Close flushes send queues; default 0
+	maxFrameSize     int64              // body limit of a received frame; default wire.MaxFrameBodySize
 }
 
 // localMeta returns the metadata this socket advertises in handshake as
@@ -99,6 +100,7 @@ func newSocketConfig(opts []Option) *socketConfig {
 		sndHWM:           1000,
 		rcvHWM:           1000,
 		sndOverflow:      Block,
+		maxFrameSize:     wire.MaxFrameBodySize,
 	}
 	// Default: NULL mechanism. Factory closures capture cfg pointer so
 	// WithIdentity applied later is picked up at connection time.
@@ -209,6 +211,19 @@ func WithHandshakeTimeout(d time.Duration) Option {
 // the application on the other side.
 func WithLinger(d time.Duration) Option {
 	return func(cfg *socketConfig) { cfg.linger = d }
+}
+
+// WithMaxFrameSize limits the body of each received frame, in bytes; the
+// default is 32 MiB. A peer that sends a larger frame is disconnected. It is not
+// a limit on a whole multipart message, and it does not apply where messages
+// pass between two inproc sockets without being framed. The buffer for a frame
+// is allocated from the size the peer declares, so raise it with care.
+// Panics if n <= 0.
+func WithMaxFrameSize(n int64) Option {
+	if n <= 0 {
+		panic("zmq4: WithMaxFrameSize: n must be > 0")
+	}
+	return func(cfg *socketConfig) { cfg.maxFrameSize = n }
 }
 
 // WithSndHWM sets the outbound pipe queue capacity. Panics if n <= 0.

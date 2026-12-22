@@ -1,0 +1,64 @@
+# Frame limit, heartbeat and reconnect
+
+Date: 2026-12-22. Status: approved. ZMTP 3.1 stays the only version.
+
+Each stage is its own pull request: frame limit, heartbeat, reconnect, README.
+
+## 1. `WithMaxFrameSize(n int64)`
+
+- Caps the body of one received frame. Default `wire.MaxFrameBodySize`
+  (32 MiB). Panics if `n <= 0`.
+- A larger frame drops the connection. It is not a limit on a whole multipart
+  message.
+- Under CURVE the reader allows the MESSAGE overhead on top of `n`.
+- The `inproc` fast path does not frame messages, so the limit does not apply.
+- The buffer is allocated from the size the peer declares.
+
+## 2. `WithHeartbeat(interval, timeout)`
+
+- Off by default. Lives in `internal/conn`, so it covers every socket type.
+- A goroutine per connection writes `PING` every `interval`, with `timeout` as
+  its TTL. Write errors are ignored: the reader notices a dead connection, and
+  unread data is not discarded.
+- The connection is dropped if nothing arrives within `timeout` of a `PING`,
+  that is, if a read waits `interval + timeout`. The deadline is set before each
+  read from the network, so time spent blocked on a full receive queue does not
+  count, and a slow large frame counts as activity.
+- The TTL in a peer's `PING` (tenths of a second) is honoured the same way.
+- Not used on `inproc`.
+- Limit: a socket whose application does not read cannot answer the peer's
+  `PING`, so the peer may drop it. Its own heartbeat keeps the connection alive
+  only if it is enabled too.
+
+## 3. Reconnect
+
+- The connecting side reconnects. The first `Connect` still blocks and returns
+  its error; reconnecting starts after a successful connection is lost.
+- `WithReconnect(min, max)`: delay starts at 100 ms and doubles up to 30 s;
+  `WithReconnect(0, 0)` disables it. The delay is reset only after a connection
+  has lasted a while, so a peer that drops us right after the handshake is not
+  retried every 100 ms. Handshake failures are retried too.
+- Attempts use a context tied to the socket, not the one given to `Connect`.
+- Not used on `inproc`: a dial to an unbound name waits, and could pair with an
+  unrelated later `Bind`.
+
+### Queue
+
+The send queue belongs to the endpoint and is handed from one connection to the
+next. `Send` prefers connected peers; it queues for a disconnected endpoint only
+when there is no connected one, up to the send high-water mark. `POLLOUT`
+follows the same rule. Data already handed to the kernel can be lost.
+
+| Socket | On a lost connection |
+|---|---|
+| `REQ` | `Recv` returns `io.EOF`; the queue is discarded |
+| `REP` | the queue is discarded: the new connection does not expect those replies |
+| `SUB`, `XSUB` | the queue is discarded and subscriptions are replayed. Subscriptions sent with `XSUB.Send` are recorded for this |
+| `ROUTER` | a peer without an identity keeps the generated one. If it returns with a different explicit identity, the queue is discarded |
+| `PUSH`, `DEALER`, `PAIR` | the queue is kept |
+| `PUB`, `XPUB` | the queue is kept, and the old filter keeps queueing during the outage. The new connection starts with an empty filter |
+
+### Close
+
+Reconnect goroutines are not part of the wait that precedes lingering. While
+lingering they keep trying only as long as something is queued.
