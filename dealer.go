@@ -21,14 +21,8 @@ func (s *DEALER) Connect(ctx context.Context, endpoint string) error {
 }
 
 func (s *DEALER) Send(ctx context.Context, msg Message) error {
-	p, err := s.base.sendWaitPipe(ctx)
-	if err != nil {
-		return err
-	}
-	if !p.send(pipeMsg{body: msg}, s.base.closeCh) {
-		return ErrClosed
-	}
-	return nil
+	_, err := s.base.sendToAny(ctx, pipeMsg{body: msg}, nil)
+	return err
 }
 
 func (s *DEALER) Recv(ctx context.Context) (Message, error) {

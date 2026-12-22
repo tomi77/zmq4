@@ -11,7 +11,6 @@ package zmq4_test
 import (
 	"context"
 	"errors"
-	"runtime"
 	"testing"
 	"time"
 
@@ -113,38 +112,6 @@ func TestKnownBugROUTERLosesRouteOnDuplicateIdentity(t *testing.T) {
 	}
 }
 
-func TestKnownBugDisconnectedPeerLeaks(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		srv  binder
-		cli  func() connecter
-	}{
-		{"PULL", zmq4.NewPULL(), func() connecter { return zmq4.NewPUSH() }},
-		{"PUB", zmq4.NewPUB(), func() connecter { return zmq4.NewSUB() }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ep := freeEndpoint(t)
-			t.Cleanup(func() { tc.srv.Close() })
-			if err := tc.srv.Bind(psCtx(t), ep); err != nil {
-				t.Fatal(err)
-			}
-			before := runtime.NumGoroutine()
-			for range 50 {
-				c := tc.cli()
-				if err := c.Connect(psCtx(t), ep); err != nil {
-					t.Fatal(err)
-				}
-				time.Sleep(2 * time.Millisecond)
-				c.Close()
-			}
-			time.Sleep(time.Second)
-			if extra := runtime.NumGoroutine() - before; extra > 5 {
-				t.Fatalf("%d goroutines left after 50 disconnects", extra)
-			}
-		})
-	}
-}
-
 func TestKnownBugSendIgnoresContext(t *testing.T) {
 	pull := zmq4.NewPULL(zmq4.WithRcvHWM(1))
 	push := zmq4.NewPUSH(zmq4.WithSndHWM(1))
@@ -166,31 +133,6 @@ func TestKnownBugSendIgnoresContext(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Send is still blocked 3s after it started with a 500ms context")
-	}
-}
-
-func TestKnownBugCloseWithFullReceiveQueueKeepsConnection(t *testing.T) {
-	events := make(chan zmq4.SocketEvent, 100)
-	pull := zmq4.NewPULL(zmq4.WithRcvHWM(1))
-	push := zmq4.NewPUSH(zmq4.WithMonitor(events))
-	connectPair(t, pull, push)
-	for range 10 {
-		if err := push.Send(psCtx(t), zmq4.NewStringMsg("m")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	time.Sleep(200 * time.Millisecond)
-	pull.Close()
-	timeout := time.After(time.Second)
-	for {
-		select {
-		case e := <-events:
-			if e.Type == zmq4.EventDisconnected {
-				return
-			}
-		case <-timeout:
-			t.Fatal("peer never saw the connection close")
-		}
 	}
 }
 

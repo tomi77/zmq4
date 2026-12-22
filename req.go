@@ -44,25 +44,16 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 	s.sent = true // claim the slot atomically before releasing the lock
 	s.mu.Unlock()
 
-	p, err := s.base.sendWaitPipe(ctx)
+	// Send the empty delimiter frame followed by the payload. reqDelimiter is
+	// a package-level read-only slice so no allocation is needed here.
+	// Anything already queued on the chosen pipe cannot answer this request
+	// (e.g. a second reply to the previous one), so it is discarded.
+	p, err := s.base.sendToAny(ctx, pipeMsg{prefix: reqDelimiter, body: msg}, discardQueued)
 	if err != nil {
 		s.mu.Lock()
 		s.sent = false
 		s.mu.Unlock()
 		return err
-	}
-
-	// Anything already queued cannot answer this request (e.g. a second reply
-	// to the previous one).
-	discardQueued(p)
-
-	// Send the empty delimiter frame followed by the payload. reqDelimiter is
-	// a package-level read-only slice so no allocation is needed here.
-	if !p.send(pipeMsg{prefix: reqDelimiter, body: msg}, s.base.closeCh) {
-		s.mu.Lock()
-		s.sent = false
-		s.mu.Unlock()
-		return ErrClosed
 	}
 	s.mu.Lock()
 	s.activePipe = p

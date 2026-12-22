@@ -50,8 +50,11 @@ func (s *ROUTER) Send(ctx context.Context, msg Message) error {
 	if p == nil {
 		return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
 	}
-	if !p.send(pipeMsg{body: msg[1:]}, s.base.closeCh) {
+	switch p.send(pipeMsg{body: msg[1:]}, s.base.closeCh) {
+	case sendRefused:
 		return ErrClosed
+	case sendPeerGone:
+		return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
 	}
 	return nil
 }
