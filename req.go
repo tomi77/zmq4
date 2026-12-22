@@ -8,7 +8,10 @@ import (
 )
 
 // REQ is a request socket. Pairs with REP and ROUTER.
-// Send and Recv alternate strictly (idle→sent→idle).
+// Send and Recv alternate strictly (idle→sent→idle). As in libzmq, only the
+// reply or the loss of the peer ends a request: after Recv fails because its
+// context is done, call Recv again, or Close the socket and open a new one to
+// give up.
 // REQ prepends an empty delimiter frame on Send and strips it on Recv.
 type REQ struct {
 	base       socketBase
@@ -49,6 +52,10 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 		return err
 	}
 
+	// Anything already queued cannot answer this request (e.g. a second reply
+	// to the previous one).
+	discardQueued(p)
+
 	// Send the empty delimiter frame followed by the payload. reqDelimiter is
 	// a package-level read-only slice so no allocation is needed here.
 	if !p.send(pipeMsg{prefix: reqDelimiter, body: msg}, s.base.closeCh) {
@@ -64,7 +71,8 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 }
 
 // Recv waits for a reply on the active pipe, strips the delimiter.
-// Returns ErrState if not in "sent" state.
+// Returns ErrState if not in "sent" state. If ctx is done first, the request
+// stays pending and Recv may be called again.
 func (s *REQ) Recv(ctx context.Context) (Message, error) {
 	s.mu.Lock()
 	if !s.sent {
@@ -86,10 +94,8 @@ func (s *REQ) Recv(ctx context.Context) (Message, error) {
 		}
 		raw = msg
 	case <-ctx.Done():
-		s.mu.Lock()
-		s.sent = false
-		s.activePipe = nil
-		s.mu.Unlock()
+		// Stay in "sent": going idle would let the late reply pass for the
+		// answer to the next request.
 		return nil, ctx.Err()
 	case <-s.base.closeCh:
 		// Socket is closed — don't bother resetting state.
@@ -107,6 +113,20 @@ func (s *REQ) Recv(ctx context.Context) (Message, error) {
 func (s *REQ) Close() error {
 	s.base.close()
 	return nil
+}
+
+// discardQueued empties p's receive queue without blocking.
+func discardQueued(p *pipe) {
+	for {
+		select {
+		case _, ok := <-p.inCh:
+			if !ok {
+				return
+			}
+		default:
+			return
+		}
+	}
 }
 
 // stripDelimiter removes leading empty-body frames from a message.

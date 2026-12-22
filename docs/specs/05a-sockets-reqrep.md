@@ -553,6 +553,11 @@ and returns the associated error (typically `io.EOF` or a conn-layer
 error), then transitions back to idle and clears `activePipe`. The
 application must reconnect and retry. Open Q §9.6.
 
+**Amendment (2026-12-22):** when `ctx` is done before the reply arrives, REQ
+stays in "sent" state, as libzmq does: `Recv` may be retried and `Send`
+returns `ErrState`. Going idle let the late reply be read as the answer to the
+next request. `Send` also discards anything already queued on the chosen pipe.
+
 **Envelope management in REQ:**
 - `Send`: prepends one empty frame (`wire.Frame{Kind: FrameMessage, More: true, Body: nil}`) before the first payload frame.
 - `Recv`: reads frames until the first empty delimiter, then collects

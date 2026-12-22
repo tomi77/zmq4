@@ -65,34 +65,6 @@ func countReceived(t *testing.T, pull *zmq4.PULL, want int) int {
 	return n
 }
 
-func TestKnownBugREQDeliversStaleReply(t *testing.T) {
-	rep, req := zmq4.NewREP(), zmq4.NewREQ()
-	connectPair(t, rep, req)
-	ctx := psCtx(t)
-
-	if err := req.Send(ctx, zmq4.NewStringMsg("one")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := req.Recv(within(t, 100*time.Millisecond)); err == nil {
-		t.Fatal("expected a timeout")
-	}
-	m, err := rep.Recv(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rep.Send(ctx, zmq4.NewStringMsg("reply-to-"+m.String())); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if err := req.Send(ctx, zmq4.NewStringMsg("two")); err != nil {
-		t.Fatal(err)
-	}
-	r, err := req.Recv(within(t, 500*time.Millisecond))
-	if err == nil && r.String() != "reply-to-two" {
-		t.Fatalf("request two got %q", r.String())
-	}
-}
-
 func TestKnownBugQueuedMessagesLostWhenPeerLeaves(t *testing.T) {
 	pull, push := zmq4.NewPULL(), zmq4.NewPUSH()
 	connectPair(t, pull, push)
