@@ -188,6 +188,11 @@ func (p *Poller) Poll(timeout time.Duration) ([]Event, error) {
 		}
 
 		cases, tags := buildCases(p.items, timerCh)
+		// Scan after buildCases has taken the added channels: a peer that joined
+		// earlier is seen here, a later one wakes the select.
+		if ready = phase1(p.items); len(ready) > 0 {
+			return ready, nil
+		}
 		chosen, _, _ := reflect.Select(cases)
 
 		switch tags[chosen] {
@@ -195,14 +200,9 @@ func (p *Poller) Poll(timeout time.Duration) ([]Event, error) {
 			return nil, nil
 		case tagClose:
 			return nil, ErrClosed
-		case tagRebuild:
-			// new peer connected; rebuild cases on next loop iteration
-		case tagWakeup:
-			ready = phase1(p.items)
-			if len(ready) > 0 {
-				return ready, nil
-			}
-			// stale signal from dead pipe; rebuild and retry
+		case tagRebuild, tagWakeup:
+			// A peer joined or a queue changed (or a dead pipe sent a stale
+			// signal); rebuild and scan again.
 		}
 	}
 }
@@ -224,12 +224,10 @@ func buildCases(items []pollEntry, timerCh <-chan time.Time) ([]reflect.SelectCa
 
 	// Signal cases: one group per registered socket.
 	for _, item := range items {
+		// Wake up when a peer connects. Read before the snapshot so that an add
+		// in between is not missed.
+		appendCase(reflect.ValueOf(item.base.pipes.currentAdded()), tagRebuild)
 		pipes := item.base.pipes.all()
-		if len(pipes) == 0 {
-			// No peers yet — wake up when the first one connects.
-			appendCase(reflect.ValueOf(item.base.pipes.currentAdded()), tagRebuild)
-			continue
-		}
 		if item.events&POLLIN != 0 {
 			for _, pp := range pipes {
 				appendCase(reflect.ValueOf(pp.inReady), tagWakeup)
