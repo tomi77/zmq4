@@ -216,8 +216,8 @@ func TestClientReceiveWelcomeEmitsValidInitiate(t *testing.T) {
 	if gotLongPub != clientLongPub {
 		t.Fatalf("client long pub = %x, want %x", gotLongPub, clientLongPub)
 	}
-	// Vouch authenticates (C' || S) under c × S; we open it via box.Open.
-	gotC1, gotS, err := openVouch(gotVouch, clientLongPub, &serverLongSec)
+	// Vouch authenticates (C' || S) under c × S'; we open it via box.Open.
+	gotC1, gotS, err := openVouch(gotVouch, clientLongPub, &serverTransSec)
 	if err != nil {
 		t.Fatalf("openVouch: %v", err)
 	}
@@ -496,8 +496,8 @@ func TestClientWrapUnwrapRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Wrap: %v", err)
 			}
-			if wrapped.Kind != wire.FrameCommand || wrapped.More {
-				t.Fatalf("wrapped = %+v, want FrameCommand non-MORE", wrapped)
+			if wrapped.Kind != wire.FrameMessage || wrapped.More {
+				t.Fatalf("wrapped = %+v, want FrameMessage non-MORE", wrapped)
 			}
 			cmd, perr := wire.ParseCommand(wrapped.Body)
 			if perr != nil {
@@ -528,7 +528,7 @@ func TestClientWrapUnwrapRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EncodeCommand: %v", err)
 			}
-			gotFrame, err := c.Unwrap(wire.Frame{Kind: wire.FrameCommand, Body: outerBody})
+			gotFrame, err := c.Unwrap(wire.Frame{Kind: wire.FrameMessage, Body: outerBody})
 			if err != nil {
 				t.Fatalf("Unwrap: %v", err)
 			}
@@ -552,7 +552,7 @@ func TestClientUnwrapReplayReturnsErrNonceReused(t *testing.T) {
 
 	outer, _ := encodeMessage(0x00, []byte("once"), peerKey, recvPrefix, 1)
 	outerBody, _ := wire.EncodeCommand(outer)
-	frame := wire.Frame{Kind: wire.FrameCommand, Body: outerBody}
+	frame := wire.Frame{Kind: wire.FrameMessage, Body: outerBody}
 
 	if _, err := c.Unwrap(frame); err != nil {
 		t.Fatalf("first Unwrap: %v", err)

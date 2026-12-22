@@ -330,16 +330,20 @@ Each `pubPipe` launches a `subReader` goroutine alongside the standard reader:
 loop:
   frame = conn.ReadFrame()
   if error: remove pubPipe from pubPipeSet; close conn; exit
-  if frame is not a message frame: continue (skip commands)
-  if len(frame.Body) == 0: continue (malformed; ignore)
-  op, prefix = frame.Body[0], frame.Body[1:]
-  switch op:
-    case 0x01: pubPipe.addSub(prefix)
-               if XPUB: enqueue Message{frame} to subCh
-    case 0x00: pubPipe.removeSub(prefix)
-               if XPUB: enqueue Message{frame} to subCh
-    default:   // not a subscription frame; ignore (PUB silently discards all data from peers)
+  if frame is a SUBSCRIBE / CANCEL command:
+      op, prefix = 0x01 / 0x00, command data
+  else if frame is a message frame starting with 0x01 or 0x00:
+      op, prefix = frame.Body[0], frame.Body[1:]
+  else: continue   // PUB silently discards everything else from peers
+  if op == 0x01: pubPipe.addSub(prefix)
+  if op == 0x00: pubPipe.removeSub(prefix)
+  if XPUB: enqueue Message{op + prefix} to subCh
 ```
+
+**Amendment (2026-12-22):** the original text skipped all command frames.
+libzmq sends subscriptions to ZMTP 3.1 peers as `SUBSCRIBE` / `CANCEL`
+commands (RFC 37), so PUB and XPUB must accept both forms. `XPUB.Recv` returns
+the message form for either.
 
 For PUB, subscription events update the filter only. For XPUB, they are also
 enqueued to `subCh` (capacity 64) so `XPUB.Recv` can return them to the

@@ -255,11 +255,8 @@ func parseWelcome(cmd wire.Command, sharedKey *SharedKey) (PublicKey, cookie, er
 type vouch [96]byte
 
 // encodeVouch builds the vouch box that goes inside INITIATE.
-// vouchShared is precompute(serverLongPub, clientLongSec) = c × S — the
-// long-term × long-term shared key. ClientState.Start computes this
-// eagerly so the long-term secret is touched once at construction;
-// vouchShared is then zeroed by ClientState.Receive(WELCOME) right
-// after this function returns.
+// vouchShared is precompute(serverTransPub, clientLongSec) = c × S' — the
+// client's long-term key with the server's transient key (RFC 26).
 //
 // serverLongPub is passed alongside vouchShared because it is part of
 // the box plaintext (vouch authenticates the bond between C' and S).
@@ -290,15 +287,15 @@ func encodeVouch(clientTransPub, serverLongPub PublicKey, vouchShared *SharedKey
 
 // openVouch inverts encodeVouch. The server uses the client's long-term
 // public (which it has just learned from INITIATE) and its own
-// long-term secret. Returns the inner (C', S) that must match the
+// transient secret s'. Returns the inner (C', S) that must match the
 // values the server already knows; failure to match indicates an
 // impersonation attempt and returns ErrBoxOpen.
-func openVouch(v vouch, clientLongPub PublicKey, serverLongSec *SecretKey) (PublicKey, PublicKey, error) {
+func openVouch(v vouch, clientLongPub PublicKey, serverTransSec *SecretKey) (PublicKey, PublicKey, error) {
 	var nacl [24]byte
 	copy(nacl[:8], vouchNoncePrefix[:])
 	copy(nacl[8:], v[:16])
 
-	plain, ok := box.Open(nil, v[16:], &nacl, (*[32]byte)(&clientLongPub), (*[32]byte)(serverLongSec))
+	plain, ok := box.Open(nil, v[16:], &nacl, (*[32]byte)(&clientLongPub), (*[32]byte)(serverTransSec))
 	if !ok {
 		return PublicKey{}, PublicKey{}, fmt.Errorf("%w: vouch", ErrBoxOpen)
 	}
@@ -314,7 +311,7 @@ func openVouch(v vouch, clientLongPub PublicKey, serverLongSec *SecretKey) (Publ
 
 // initiateMinBodyLen is the minimum INITIATE body size:
 //
-//	cookie (96) + initiate-nonce (8) + box-overhead (16) + vouch (96) + C (32)
+//	cookie (96) + initiate-nonce (8) + box-overhead (16) + C (32) + vouch (96)
 //
 // = 248 B (when metadata is empty).
 const initiateMinBodyLen = 96 + 8 + 16 + 96 + 32
@@ -332,8 +329,8 @@ func encodeInitiate(ck cookie, v vouch, clientLongPub PublicKey,
 	binary.BigEndian.PutUint64(body[96:96+8], nonce)
 
 	plaintext := make([]byte, 96+32+len(mdEnc))
-	copy(plaintext[:96], v[:])
-	copy(plaintext[96:96+32], clientLongPub[:])
+	copy(plaintext[:32], clientLongPub[:])
+	copy(plaintext[32:32+96], v[:])
 	copy(plaintext[96+32:], mdEnc)
 
 	var nacl [24]byte
@@ -376,9 +373,9 @@ func parseInitiate(cmd wire.Command, sharedKey *SharedKey) (cookie, vouch, Publi
 		return cookie{}, vouch{}, PublicKey{}, nil, fmt.Errorf("%w: plaintext too short (%d)", ErrMalformedInitiate, len(plain))
 	}
 	var v vouch
-	copy(v[:], plain[:96])
+	copy(v[:], plain[32:32+96])
 	var clientLongPub PublicKey
-	copy(clientLongPub[:], plain[96:96+32])
+	copy(clientLongPub[:], plain[:32])
 
 	md, perr := wire.ParseMetadata(plain[96+32:])
 	if perr != nil {
@@ -435,6 +432,32 @@ func parseReady(cmd wire.Command, sharedKey *SharedKey) (wire.Metadata, error) {
 		return nil, fmt.Errorf("%w: %v", ErrMalformedReady, perr)
 	}
 	return md, nil
+}
+
+// Flags byte inside the MESSAGE box, as libzmq sets it.
+const (
+	flagMore    byte = 0x01
+	flagCommand byte = 0x02 // payload is a command body (SUBSCRIBE, PING, ...)
+)
+
+func messageFlags(f wire.Frame) byte {
+	var flags byte
+	if f.More {
+		flags |= flagMore
+	}
+	if f.Kind == wire.FrameCommand {
+		flags |= flagCommand
+	}
+	return flags
+}
+
+// unsealedFrame rebuilds the frame carried by a MESSAGE.
+func unsealedFrame(flags byte, payload []byte) wire.Frame {
+	f := wire.Frame{Kind: wire.FrameMessage, More: flags&flagMore != 0, Body: payload}
+	if flags&flagCommand != 0 {
+		f.Kind = wire.FrameCommand
+	}
+	return f
 }
 
 // messageMinBodyLen = 8-byte short-nonce + 1-byte flags + 16-byte overhead.

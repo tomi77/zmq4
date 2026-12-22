@@ -161,11 +161,12 @@ func greetingExchange(raw net.Conn, role greetingRole, mech nameAware) (<-chan s
 	if peerG.Mechanism != mech.Name() {
 		return nil, errMechMismatch(mech.Name(), peerG.Mechanism)
 	}
-	if mech.Name() != "NULL" {
-		// Asymmetric mechanism: peer.AsServer must differ from ourSide.
-		if peerG.AsServer == role.asServer() {
-			return nil, errRoleConflict(role.asServer(), peerG.AsServer)
-		}
+	// Asymmetric mechanisms: two declared servers cannot talk. A zero bit
+	// proves nothing, because libzmq leaves as-server unset even on the
+	// PLAIN/CURVE server, so it must not be read as "peer is a client". Two
+	// real clients are caught by the mechanism state machine instead.
+	if mech.Name() != "NULL" && role.asServer() && peerG.AsServer {
+		return nil, errRoleConflict(role.asServer(), peerG.AsServer)
 	}
 
 	return greetingDone, nil

@@ -42,34 +42,53 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 		if err != nil {
 			return
 		}
-		if len(f.Body) == 0 {
+		op, topic, ok := parseSubscription(f)
+		if !ok {
 			continue
 		}
-		if f.Kind != wire.FrameMessage {
-			continue
-		}
-		op, prefix := f.Body[0], append([]byte(nil), f.Body[1:]...)
-		switch op {
-		case 0x01:
+		prefix := append([]byte(nil), topic...)
+		if op == opSubscribe {
 			pp.addSub(prefix)
-			if pp.subNotify != nil {
-				frame := append([]byte(nil), f.Body...)
-				select {
-				case pp.subNotify <- Message{frame}:
-				default:
-				}
-			}
-		case 0x00:
+		} else {
 			pp.removeSub(prefix)
-			if pp.subNotify != nil {
-				frame := append([]byte(nil), f.Body...)
-				select {
-				case pp.subNotify <- Message{frame}:
-				default:
-				}
+		}
+		if pp.subNotify != nil {
+			// XPUB reports both wire forms as a message frame.
+			select {
+			case pp.subNotify <- Message{subFrame(op, prefix).Body}:
+			default:
 			}
 		}
 	}
+}
+
+const (
+	opCancel    byte = 0x00
+	opSubscribe byte = 0x01
+)
+
+// parseSubscription extracts a subscription change from a peer frame. ZMTP 3.1
+// peers (libzmq among them) send SUBSCRIBE / CANCEL commands; the message form
+// (0x01 / 0x00 followed by the topic) is accepted too. topic aliases f.Body.
+// ok is false for any other frame.
+func parseSubscription(f wire.Frame) (op byte, topic []byte, ok bool) {
+	if f.Kind == wire.FrameCommand {
+		cmd, err := wire.ParseCommand(f.Body)
+		if err != nil {
+			return 0, nil, false
+		}
+		switch cmd.Name {
+		case wire.SubscribeCommandName:
+			return opSubscribe, cmd.Data, true
+		case wire.CancelCommandName:
+			return opCancel, cmd.Data, true
+		}
+		return 0, nil, false
+	}
+	if len(f.Body) == 0 || f.Body[0] > opSubscribe {
+		return 0, nil, false
+	}
+	return f.Body[0], f.Body[1:], true
 }
 
 func (pp *pubPipe) writer(closeCh <-chan struct{}) {

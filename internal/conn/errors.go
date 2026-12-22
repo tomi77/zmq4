@@ -25,8 +25,8 @@ var (
 	ErrMechanismMismatch = errors.New("conn: mechanism mismatch with peer")
 
 	// ErrRoleConflict is returned for asymmetric mechanisms (PLAIN, CURVE)
-	// when both peers advertise the same as-server bit. NULL is symmetric
-	// and ignores the bit. Spec §6.1 step 6.
+	// when both peers declare as-server=1. An unset bit is not checked (libzmq
+	// never sets it). NULL is symmetric and ignores the bit. Spec §6.1.
 	ErrRoleConflict = errors.New("conn: as-server role conflict with peer")
 
 	// ErrHandshakeFail wraps any non-sentinel reason a handshake aborted —

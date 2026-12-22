@@ -46,6 +46,8 @@
 //	zmq4.WithCURVE(clientOptions)         // CURVE encryption (Connect side)
 //	zmq4.WithCURVEServer(serverOptions)   // CURVE encryption (Bind side)
 //
+// CURVE keys and options are in package [github.com/tomi77/zmq4/curve].
+//
 // # Memory ownership
 //
 // Every [Message] returned by Recv is caller-owned: parts may be retained

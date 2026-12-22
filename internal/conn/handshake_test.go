@@ -239,6 +239,22 @@ func TestGreetingExchangeRoleConflictPLAIN(t *testing.T) {
 	}
 }
 
+func TestGreetingExchangeAcceptsUnsetAsServer(t *testing.T) {
+	// libzmq leaves as-server=0 even when it is the PLAIN/CURVE server, so a
+	// client must accept a peer advertising 0. greetingRoleClient on the peer
+	// side puts exactly those bytes on the wire.
+	for _, mech := range []string{"PLAIN", "CURVE"} {
+		t.Run(mech, func(t *testing.T) {
+			our, peer := driveGreetingPair(t,
+				greetingTestSide{greetingRoleClient, mockMech{mech}},
+				greetingTestSide{greetingRoleClient, mockMech{mech}})
+			if our != nil || peer != nil {
+				t.Fatalf("our=%v peer=%v, want both nil", our, peer)
+			}
+		})
+	}
+}
+
 func TestGreetingExchangeRoleConflictNULLIgnored(t *testing.T) {
 	// Two NULL "clients" (both as-server=0 since NULL is symmetric — the
 	// greetingRoleClient enum maps to as-server=0). Should succeed.

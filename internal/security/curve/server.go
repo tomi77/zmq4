@@ -54,9 +54,8 @@ type ServerState struct {
 	local wire.Metadata
 	peer  wire.Metadata
 
-	sendNonce  uint64
-	recvNonce  uint64
-	readyNonce uint64
+	sendNonce uint64 // covers READY and every MESSAGE
+	recvNonce uint64
 
 	helloProcessed, done, failed, closed bool
 
@@ -109,7 +108,6 @@ func NewServer(opts ServerOptions) (*ServerState, error) {
 		cookieKey:  cookieKey,
 		authorizer: opts.Authorizer,
 		local:      opts.LocalMetadata,
-		readyNonce: 1,
 		sendNonce:  1,
 		rand:       rng,
 	}, nil
@@ -187,9 +185,9 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 		s.failed = true
 		return nil, false, fmt.Errorf("%w: cookie s' mismatch", ErrCookieMismatch)
 	}
-	// Open vouch under (clientLongPub × ourLongSec) and verify the
+	// Open vouch under (clientLongPub × ourTransSec) and verify the
 	// inner (C' || S) matches our recorded values.
-	vC1, vS, vErr := openVouch(v, peerLongPub, s.ourLongSec)
+	vC1, vS, vErr := openVouch(v, peerLongPub, &s.transSec)
 	if vErr != nil {
 		s.failed = true
 		return nil, false, vErr
@@ -222,12 +220,12 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 	s.peerLongPub = peerLongPub
 	s.peer = clonedMd
 
-	ready, rErr := encodeReady(s.local, s.afterReady, s.readyNonce, s.rand)
+	ready, rErr := encodeReady(s.local, s.afterReady, s.sendNonce, s.rand)
 	if rErr != nil {
 		s.failed = true
 		return nil, false, fmt.Errorf("curve: encode READY: %w", rErr)
 	}
-	s.readyNonce++
+	s.sendNonce++
 	s.done = true
 	return &ready, true, nil
 }
@@ -325,11 +323,7 @@ func (s *ServerState) Wrap(f wire.Frame) (wire.Frame, error) {
 	if s.sendNonce == ^uint64(0) {
 		return wire.Frame{}, ErrNonceExhausted
 	}
-	flags := byte(0)
-	if f.More {
-		flags = 0x01
-	}
-	cmd, err := encodeMessage(flags, f.Body, s.afterReady, messageServerPrefix, s.sendNonce)
+	cmd, err := encodeMessage(messageFlags(f), f.Body, s.afterReady, messageServerPrefix, s.sendNonce)
 	if err != nil {
 		return wire.Frame{}, fmt.Errorf("curve: encode MESSAGE: %w", err)
 	}
@@ -338,7 +332,7 @@ func (s *ServerState) Wrap(f wire.Frame) (wire.Frame, error) {
 	if err != nil {
 		return wire.Frame{}, fmt.Errorf("curve: encode command: %w", err)
 	}
-	return wire.Frame{Kind: wire.FrameCommand, More: false, Body: body}, nil
+	return wire.Frame{Kind: wire.FrameMessage, Body: body}, nil
 }
 
 // Unwrap inverts Wrap, opening peer MESSAGE under messageClientPrefix.
@@ -349,7 +343,7 @@ func (s *ServerState) Unwrap(f wire.Frame) (wire.Frame, error) {
 	case !s.Done():
 		return wire.Frame{}, security.ErrNotDone
 	}
-	if f.Kind != wire.FrameCommand {
+	if f.Kind != wire.FrameMessage {
 		return wire.Frame{}, fmt.Errorf("%w: kind %v", ErrMalformedMessage, f.Kind)
 	}
 	cmd, perr := wire.ParseCommand(f.Body)
@@ -364,7 +358,7 @@ func (s *ServerState) Unwrap(f wire.Frame) (wire.Frame, error) {
 		return wire.Frame{}, fmt.Errorf("%w: incoming=%d last=%d", ErrNonceReused, nonce, s.recvNonce)
 	}
 	s.recvNonce = nonce
-	return wire.Frame{Kind: wire.FrameMessage, More: flags&0x01 == 0x01, Body: payload}, nil
+	return unsealedFrame(flags, payload), nil
 }
 
 // Close zeros transient secret + handshakeShared + afterReady +

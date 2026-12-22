@@ -139,14 +139,14 @@ initiate    = command-size %d8 "INITIATE"
               cookie initiate-nonce initiate-box
 cookie         = 96OCTET                     ; echoed verbatim from welcome
 initiate-nonce = 8OCTET                      ; short-nonce
-initiate-box   = (96 + 32 + metadata-len + 16) OCTET
-                                             ; box [vouch || C || metadata] under
+initiate-box   = (32 + 96 + metadata-len + 16) OCTET
+                                             ; box [C || vouch || metadata] under
                                              ;   nonce  = "CurveZMQINITIATE"|nonce
                                              ;   peer   = S' (server transient pub)
                                              ;   ours   = c' (client transient sec)
                                              ; vouch    = 16 OCTET vouch-nonce ||
                                              ;            80 OCTET box[C' || S] under
-                                             ;            "VOUCH---"|vouch-nonce, S, c
+                                             ;            "VOUCH---"|vouch-nonce, S', c
                                              ; C        = 32 OCTET (client long-term pub)
                                              ; metadata = same as RFC 37 §2.4
 
@@ -160,13 +160,14 @@ ready-box   = (metadata-len + 16) OCTET      ; box [metadata] under
 
 message     = command-size %d7 "MESSAGE"
               message-nonce message-box
-message-nonce = 8OCTET                       ; short-nonce, monotonic per direction
+message-nonce = 8OCTET                       ; short-nonce, see below
 message-box   = (1 + payload-len + 16) OCTET ; box [flags || payload] under
                                              ;   nonce  = "CurveZMQMESSAGEC"|nonce  (client→server)
                                              ;   nonce  = "CurveZMQMESSAGES"|nonce  (server→client)
                                              ;   peer   = peer transient pub
                                              ;   ours   = our transient sec
-                                             ; flags    = 1 OCTET, bit 0 = MORE
+                                             ; flags    = 1 OCTET, bit 0 = MORE,
+                                             ;            bit 1 = COMMAND
 
 error       = command-size %d5 "ERROR" reason
 reason      = OCTET 0*255VCHAR
@@ -179,6 +180,19 @@ Where:
   the metadata level — the surrounding box length defines the boundary).
 - `payload-len` is the byte length of the original (unwrapped) frame
   body — the application-supplied bytes the sender passed to `Wrap`.
+- `MESSAGE` travels as an ordinary ZMTP **message** frame (no command bit,
+  no MORE) whose body starts with `%d7 "MESSAGE"`.
+- Each side has **one** short-nonce counter, starting at 1 and shared by
+  `HELLO`, `INITIATE` / `READY` and every `MESSAGE` it sends.
+- Commands sent after the handshake (`SUBSCRIBE`, `PING`, …) are encrypted
+  too, with the COMMAND flag set. Any post-handshake frame that is not a
+  `MESSAGE` is rejected.
+
+**Amendment (2026-12-22):** the earlier text had the vouch sealed to `S`,
+`vouch || C` order in `INITIATE`, separate nonce counters, `MESSAGE` as a
+command frame and plaintext commands. libzmq rejects all of these. CURVE
+connections are therefore **not wire-compatible with v1.0.0**.
+
 - All short-nonce fields encode the 64-bit counter as **big-endian
   uint64** on the wire (matching libzmq; see §5.5).
 - All long-nonce fields (16 OCTET) carry uniformly random bytes
@@ -242,10 +256,10 @@ type Mechanism interface {
     // form. Valid only after Done(); otherwise returns ErrNotDone.
     //
     //   NULL/PLAIN: returns f unchanged.
-    //   CURVE:      returns wire.Frame{ Kind: FrameCommand, More: false,
+    //   CURVE:      returns wire.Frame{ Kind: FrameMessage, More: false,
     //               Body: encodeCommand(MESSAGE | short-nonce | box(...)) }.
-    //               f.More is preserved INSIDE the encrypted payload as
-    //               the inner flags byte (bit 0 == MORE); the outer
+    //               f.More and f.Kind are preserved INSIDE the payload as
+    //               flags (bit 0 == MORE, bit 1 == COMMAND); the outer
     //               wire.Frame.More is always false because the MESSAGE
     //               command itself is a single non-MORE wire unit.
     //
@@ -267,12 +281,11 @@ type Mechanism interface {
     // Unwrap inverts Wrap.
     //
     //   NULL/PLAIN: returns f unchanged.
-    //   CURVE:      f MUST be a FrameCommand whose body parses as a
+    //   CURVE:      f MUST be a FrameMessage whose body parses as a
     //               MESSAGE command; the box is opened, the inner flags
     //               byte is split out, and a wire.Frame is returned
-    //               whose Kind is FrameMessage, More is recovered from
-    //               the inner flags byte (bit 0), and Body is the
-    //               decrypted payload.
+    //               whose Kind and More are recovered from it and whose
+    //               Body is the decrypted payload.
     //
     // For pass-through mechanisms (NULL, PLAIN), the returned Frame
     // aliases f. For mechanisms that perform encapsulation (CURVE), the
@@ -491,8 +504,8 @@ func (c *ClientState) Close()
 //         secret + client transient public (cryptographically authenticated
 //         possession of c' by the peer);
 //       - the vouch box has opened cleanly under the client long-term
-//         public (cryptographically authenticated possession of c by the
-//         peer);
+//         public and s' (cryptographically authenticated possession of c
+//         by the peer);
 //     i.e. clientPublicKey is the long-term public key of a peer that
 //     has demonstrably proven knowledge of the matching secret.
 //
@@ -702,7 +715,7 @@ func parseInitiate (cmd wire.Command, sharedKey *SharedKey)
 func encodeVouch   (clientTransPub PublicKey, serverLongPub PublicKey,
                     vouchShared *SharedKey, rand io.Reader)   ([96]byte, error)
 func openVouch     (vouch [96]byte, clientLongPub PublicKey,
-                    serverLongSec *SecretKey)             (clientTransPub PublicKey,
+                    serverTransSec *SecretKey)            (clientTransPub PublicKey,
                                                            serverLongPub PublicKey, err error)
 
 func encodeReady   (metadata wire.Metadata, sharedKey *SharedKey,
@@ -712,7 +725,7 @@ func parseReady    (cmd wire.Command, sharedKey *SharedKey)
 
 // MESSAGE: the inner plaintext is (flags-byte || payload). Caller
 // supplies the prefix (messageClientPrefix or messageServerPrefix) and
-// the per-direction nonce counter.
+// the sender's nonce counter.
 func encodeMessage (flags byte, payload []byte,
                     sharedKey *SharedKey, prefix [16]byte,
                     nonce uint64)                         (wire.Command, error)
@@ -726,12 +739,10 @@ Codec functions own zero state. They call `nacl/box.SealAfterPrecomputation`
 / `OpenAfterPrecomputation` and `nacl/secretbox.Seal` / `Open`. They do
 no I/O (no goroutines, no sleeps, no syscalls beyond `rand.Read`).
 
-`encodeVouch` accepts a precomputed `vouchShared *SharedKey` (= `c × S`)
-rather than the long-term `*SecretKey`. This keeps the codec consistent
-with the lifecycle rule in §5.2 — `ClientState.Start` precomputes
-`vouchShared` once, derefs the caller's `*SecretKey` exactly once at
-construction, and `Receive(WELCOME)` zeros `vouchShared` immediately
-after sealing the vouch into INITIATE. The server side does not
+`encodeVouch` accepts a precomputed `vouchShared *SharedKey` (= `c × S'`)
+rather than the long-term `*SecretKey`. `S'` is only known from WELCOME,
+so `Receive(WELCOME)` computes `vouchShared`, seals the vouch and zeros it
+immediately. The server side does not
 precompute (vouch is opened only once, in `Receive(INITIATE)`), so
 `openVouch` keeps its `*SecretKey` parameter and uses `box.Open`
 directly.
@@ -779,34 +790,21 @@ type ClientState struct {
     //                     Computed after WELCOME opens and yields S'.
     //                     Used for sealing INITIATE, opening READY,
     //                     and Wrap/Unwrap of MESSAGE (post-handshake).
-    //   vouchShared     = box.Precompute(serverPub, ourLongSec) = c × S.
-    //                     The LONG-TERM × LONG-TERM shared key, used
-    //                     exclusively to seal the vouch box inside
-    //                     INITIATE. Computed eagerly in Start (so that
-    //                     ourLongSec can be touched once and the secret
-    //                     stays inside this State for the rest of the
-    //                     handshake; the caller's *SecretKey is NOT
-    //                     dereferenced again after Start).
+    // The vouch key c × S' is computed, used and zeroed inside
+    // Receive(WELCOME); it is not stored.
     handshakeShared *SharedKey
     afterReady      *SharedKey
-    vouchShared     *SharedKey
 
     // Local & peer metadata.
     local wire.Metadata
     peer  wire.Metadata
 
-    // Nonce counters (per direction).
-    sendNonce uint64 // MESSAGE counter, monotonic, starts at 1
+    // Nonce counters.
+    sendNonce uint64 // HELLO, INITIATE and MESSAGE; starts at 1
     recvNonce uint64 // last successfully verified MESSAGE counter; 0 is
                      // the sentinel meaning "no MESSAGE accepted yet"
-                     // (peers always start emitting at nonce 1, so the
-                     // first valid received nonce is 1 > 0).
-
-    // Step counters for the handshake. HELLO/INITIATE/READY use 8-byte
-    // short-nonces; the vouch box uses a random 16-byte long-nonce
-    // generated per-handshake (no counter, no replay tracking).
-    helloNonce    uint64 // monotonic; starts at 1
-    initiateNonce uint64 // monotonic; starts at 1
+                     // (the peer's first MESSAGE follows its handshake
+                     // nonces, so it is > 0).
 
     // Lifecycle flags (mutually exclusive states derived from these).
     started, welcomeReceived, done, failed, closed bool
@@ -821,11 +819,8 @@ All slice/array fields with sensitive contents (`transSec`, all three
 shared keys) are explicitly zeroed in `Close()`. The shared keys are
 heap-allocated (`*SharedKey`) so caller-controlled lifetime is
 straightforward; `transSec` is inline and zeroed via
-`clear(c.transSec[:])`. `vouchShared` is computed in `Start` (so the
-caller's `*SecretKey` is dereferenced exactly once at startup) and
-zeroed at the end of `Receive(WELCOME)` immediately after the vouch
-box has been sealed into INITIATE — it is not needed again. The field
-stays nil-able so `Close` is idempotent.
+`clear(c.transSec[:])`. The vouch key is computed and zeroed within
+`Receive(WELCOME)`, so the caller's `*SecretKey` is used there once.
 
 ### 5.3 ServerState
 
@@ -858,12 +853,9 @@ type ServerState struct {
     local wire.Metadata
     peer  wire.Metadata
 
-    // Nonce counters (per direction).
-    sendNonce uint64
+    // Nonce counters.
+    sendNonce uint64 // READY and MESSAGE; starts at 1
     recvNonce uint64
-
-    welcomeNonce uint64
-    readyNonce   uint64
 
     // Lifecycle flags.
     helloProcessed, done, failed, closed bool
@@ -916,7 +908,7 @@ so the test thresholds are reviewable.
 | `ClientState.Wrap(f)` | 3 (per `testing.AllocsPerRun`) | NaCl plaintext buffer + box ciphertext + encoded MESSAGE wire.Frame body. |
 | `ClientState.Unwrap(f)` | 2 (per `testing.AllocsPerRun`) | parsed Command + decrypted payload returned as `wire.Frame.Body`. |
 | `ServerState.Wrap` / `Unwrap` | identical to client | symmetric path. |
-| `Start` (client) | ~3 | transient keypair (1), handshakeShared+vouchShared precomputed key buffers (2). |
+| `Start` (client) | ~3 | transient keypair (1), handshakeShared precomputed key buffer (1). |
 | `Receive(WELCOME)` (client) | ~3 | afterReady precomputed key buffer (1), INITIATE ciphertext (1), encoded INITIATE command bytes (1). |
 | `Receive(READY)` (client) | metadata clone budget | one slice header + one `Name` and one `Value` per peer property (matching F2a/F2b). Plaintext metadata buffer is reused, not retained. |
 | `Receive(HELLO)` (server) | ~3 | analogous to client `Start` plus WELCOME ciphertext+encoded bytes. |
@@ -976,8 +968,6 @@ caught at construction.
                     │                INIT                     │
                     │ Start ⇒ derive c'/C', precompute        │
                     │         handshakeShared = c'×S,         │
-                    │         vouchShared    = c×S            │
-                    │         (touch *OurSecretKey once),     │
                     │         emit HELLO,                     │
                     │         transition to AWAIT_WELCOME     │
                     └─────────────────┬──────────────────────┘
@@ -989,9 +979,8 @@ caught at construction.
                     │   open box (handshakeShared)            │
                     │   ⇒ extract S' + cookie                  │
                     │   ⇒ precompute c'×S' = afterReady       │
-                    │   ⇒ seal vouch using vouchShared        │
+                    │   ⇒ seal vouch with c×S', then zero it  │
                     │   ⇒ emit INITIATE,                      │
-                    │   ⇒ ZERO vouchShared (no longer needed) │
                     │     transition to AWAIT_READY            │
                     │ Receive(ERROR)/malformed/box-fail        │
                     │   ⇒ FAILED                              │
@@ -1087,7 +1076,7 @@ only place where the server emits both `out` and `err`.
 - `Receive(*)` from FAILED → `ErrAlreadyFailed`.
 - `Wrap`/`Unwrap` before `Done()` → `security.ErrNotDone`.
 - After `Close()`: every method → `security.ErrClosed`.
-- `Wrap` produces a FrameCommand with valid MESSAGE body; paired
+- `Wrap` produces a FrameMessage with valid MESSAGE body; paired
   `Unwrap` on the peer recovers original frame.
 - `Unwrap` of replayed MESSAGE → `ErrNonceReused`.
 - `Wrap` after sendNonce overflow → `ErrNonceExhausted` (use a state
@@ -1224,9 +1213,9 @@ is deferred to F4 interop, per `00-meta-overview.md` §6.
 | `curve-initiate-with-socket-type.bin` | INITIATE with `Socket-Type=DEALER`. |
 | `curve-ready-empty-meta.bin` | READY with no metadata. |
 | `curve-ready-with-identity.bin` | READY with `Socket-Type=ROUTER` + 8-byte `Identity`. |
-| `curve-message-empty.bin` | MESSAGE wrapping an empty (0-byte) frame body, sendNonce=1, More=false. Pins the lower bound of the encrypted plaintext (single flags byte). |
-| `curve-message-16b.bin` | MESSAGE wrapping a 16-byte frame, sendNonce=2. |
-| `curve-message-more.bin` | MESSAGE wrapping a 4-byte frame with `More=true`, sendNonce=3. Pins the MORE-bit-into-flags-byte mapping. |
+| `curve-message-empty.bin` | MESSAGE wrapping an empty (0-byte) frame body, sendNonce=3, More=false. Pins the lower bound of the encrypted plaintext (single flags byte). |
+| `curve-message-16b.bin` | MESSAGE wrapping a 16-byte frame, sendNonce=4. |
+| `curve-message-more.bin` | MESSAGE wrapping a 4-byte frame with `More=true`, sendNonce=5. Pins the MORE-bit-into-flags-byte mapping. |
 | `curve-error.bin` | ERROR with reason `"Authentication failed"`. |
 
 Each vector is decoded via the appropriate `parse*` function (or
