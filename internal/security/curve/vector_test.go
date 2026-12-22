@@ -122,6 +122,12 @@ func buildAllVectors(t *testing.T) []struct {
 	if err != nil {
 		t.Fatalf("Wrap more: %v", err)
 	}
+	// HELLO=1 and INITIATE=2 came first on the same counter.
+	for i, f := range []wire.Frame{wrapEmpty, wrap16b, wrapMore} {
+		if got, want := messageNonce(t, f), uint64(3+i); got != want {
+			t.Fatalf("MESSAGE vector %d: nonce %d, want %d", i, got, want)
+		}
+	}
 
 	errCmd, err := wire.ErrorCommand{Reason: "Authentication failed"}.Encode()
 	if err != nil {

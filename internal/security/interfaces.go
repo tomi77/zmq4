@@ -16,11 +16,10 @@ type Mechanism interface {
 	// Wrap transforms one outgoing application frame into its on-wire
 	// form. Valid only after Done(); otherwise returns ErrNotDone.
 	//
-	// NULL/PLAIN return f unchanged. CURVE returns a FrameCommand whose
-	// Body is the encoded MESSAGE command carrying the encrypted
-	// (flags||payload) under the CURVE session keys. f.More is preserved
-	// inside the encrypted payload as the inner flags byte (bit 0 ==
-	// MORE); the outer wire.Frame.More is always false.
+	// NULL/PLAIN return f unchanged. CURVE returns a non-MORE FrameMessage
+	// whose Body is the encoded MESSAGE command carrying the encrypted
+	// (flags||payload) under the CURVE session keys. f.More and f.Kind are
+	// preserved in the inner flags byte (bit 0 == MORE, bit 1 == COMMAND).
 	//
 	// Wrap operates on a single frame. Multi-frame logical messages
 	// (linked via MORE) are wrapped one frame at a time: each frame
@@ -38,11 +37,10 @@ type Mechanism interface {
 	Wrap(f wire.Frame) (wire.Frame, error)
 
 	// Unwrap inverts Wrap. NULL/PLAIN return f unchanged. CURVE expects
-	// f to be a FrameCommand whose body parses as a MESSAGE command;
-	// the box is opened, the inner flags byte is split out, and a
-	// wire.Frame is returned whose Kind is FrameMessage, More is
-	// recovered from the inner flags byte (bit 0), and Body is the
-	// decrypted payload.
+	// f to be a FrameMessage whose body parses as a MESSAGE command and
+	// rejects anything else; the box is opened and a wire.Frame is
+	// returned whose Kind and More come from the inner flags byte and
+	// whose Body is the decrypted payload.
 	//
 	// For pass-through mechanisms (NULL, PLAIN), the returned Frame
 	// aliases f. For mechanisms that perform encapsulation (CURVE), the

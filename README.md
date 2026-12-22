@@ -96,6 +96,9 @@ zmq4.NewREP(zmq4.WithCURVEServer(serverOptions))         // server
 
 See [`examples/curve-security/`](./examples/curve-security/) for a self-contained CURVE example.
 
+> CURVE was made compatible with `libzmq` after `v1.0.0` and does not
+> interoperate with that release: upgrade both ends together.
+
 ## Benchmarks
 
 Measured on Apple M1 (darwin/arm64), Go 1.24.

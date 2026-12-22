@@ -52,17 +52,15 @@ type ClientState struct {
 	// Precomputed shared keys.
 	handshakeShared *SharedKey // c' × S
 	afterReady      *SharedKey // c' × S' (filled in Receive(WELCOME))
-	vouchShared     *SharedKey // c × S; zeroed after vouch is sealed
 
 	// Local & peer metadata.
 	local wire.Metadata
 	peer  wire.Metadata
 
-	// Nonce counters.
-	sendNonce     uint64
-	recvNonce     uint64
-	helloNonce    uint64
-	initiateNonce uint64
+	// Nonce counters. sendNonce covers HELLO, INITIATE and every MESSAGE:
+	// libzmq requires the short nonces of one side to keep increasing.
+	sendNonce uint64
+	recvNonce uint64
 
 	// Lifecycle.
 	started, welcomeReceived, done, failed, closed bool
@@ -91,14 +89,12 @@ func NewClient(opts ClientOptions) (*ClientState, error) {
 		rng = rand.Reader
 	}
 	return &ClientState{
-		serverPub:     opts.ServerKey,
-		ourLongPub:    opts.OurPublicKey,
-		ourLongSec:    opts.OurSecretKey,
-		local:         opts.LocalMetadata,
-		helloNonce:    1,
-		initiateNonce: 1,
-		sendNonce:     1,
-		rand:          rng,
+		serverPub:  opts.ServerKey,
+		ourLongPub: opts.OurPublicKey,
+		ourLongSec: opts.OurSecretKey,
+		local:      opts.LocalMetadata,
+		sendNonce:  1,
+		rand:       rng,
 	}, nil
 }
 
@@ -130,14 +126,13 @@ func (c *ClientState) Start() (wire.Command, error) {
 	copy(c.transSec[:], transSecArr[:])
 
 	c.handshakeShared = precompute(c.serverPub, &c.transSec) // c' × S
-	c.vouchShared = precompute(c.serverPub, c.ourLongSec)    // c × S — long-term secret touched ONCE here.
 
-	hello, err := encodeHello(c.transPub, c.handshakeShared, c.helloNonce, c.rand)
+	hello, err := encodeHello(c.transPub, c.handshakeShared, c.sendNonce, c.rand)
 	if err != nil {
 		c.failed = true
 		return wire.Command{}, fmt.Errorf("curve: encode HELLO: %w", err)
 	}
-	c.helloNonce++
+	c.sendNonce++
 	c.started = true
 	return hello, nil
 }
@@ -207,22 +202,19 @@ func (c *ClientState) handleWelcome(cmd wire.Command) (*wire.Command, bool, erro
 	}
 	c.afterReady = precompute(serverTransPub, &c.transSec) // c' × S'
 
-	v, vErr := encodeVouch(c.transPub, c.serverPub, c.vouchShared, c.rand)
+	vouchShared := precompute(serverTransPub, c.ourLongSec) // c × S'
+	v, vErr := encodeVouch(c.transPub, c.serverPub, vouchShared, c.rand)
+	vouchShared.Zero()
 	if vErr != nil {
 		c.failed = true
 		return nil, false, fmt.Errorf("curve: encode vouch: %w", vErr)
 	}
-	// vouchShared is no longer needed; zero immediately so a later bug
-	// cannot re-derive the long-term × long-term key.
-	c.vouchShared.Zero()
-	c.vouchShared = nil
-
-	initiate, iErr := encodeInitiate(ck, v, c.ourLongPub, c.local, c.afterReady, c.initiateNonce, c.rand)
+	initiate, iErr := encodeInitiate(ck, v, c.ourLongPub, c.local, c.afterReady, c.sendNonce, c.rand)
 	if iErr != nil {
 		c.failed = true
 		return nil, false, fmt.Errorf("curve: encode INITIATE: %w", iErr)
 	}
-	c.initiateNonce++
+	c.sendNonce++
 	c.welcomeReceived = true
 	return &initiate, false, nil
 }
@@ -252,11 +244,7 @@ func (c *ClientState) Wrap(f wire.Frame) (wire.Frame, error) {
 	if c.sendNonce == ^uint64(0) {
 		return wire.Frame{}, ErrNonceExhausted
 	}
-	flags := byte(0)
-	if f.More {
-		flags = 0x01
-	}
-	cmd, err := encodeMessage(flags, f.Body, c.afterReady, messageClientPrefix, c.sendNonce)
+	cmd, err := encodeMessage(messageFlags(f), f.Body, c.afterReady, messageClientPrefix, c.sendNonce)
 	if err != nil {
 		return wire.Frame{}, fmt.Errorf("curve: encode MESSAGE: %w", err)
 	}
@@ -266,7 +254,7 @@ func (c *ClientState) Wrap(f wire.Frame) (wire.Frame, error) {
 	if err != nil {
 		return wire.Frame{}, fmt.Errorf("curve: encode command: %w", err)
 	}
-	return wire.Frame{Kind: wire.FrameCommand, More: false, Body: body}, nil
+	return wire.Frame{Kind: wire.FrameMessage, Body: body}, nil
 }
 
 // Unwrap decrypts an incoming MESSAGE. Each successful call advances
@@ -279,7 +267,7 @@ func (c *ClientState) Unwrap(f wire.Frame) (wire.Frame, error) {
 	case !c.Done():
 		return wire.Frame{}, security.ErrNotDone
 	}
-	if f.Kind != wire.FrameCommand {
+	if f.Kind != wire.FrameMessage {
 		return wire.Frame{}, fmt.Errorf("%w: kind %v", ErrMalformedMessage, f.Kind)
 	}
 	cmd, perr := wire.ParseCommand(f.Body)
@@ -294,7 +282,7 @@ func (c *ClientState) Unwrap(f wire.Frame) (wire.Frame, error) {
 		return wire.Frame{}, fmt.Errorf("%w: incoming=%d last=%d", ErrNonceReused, nonce, c.recvNonce)
 	}
 	c.recvNonce = nonce
-	return wire.Frame{Kind: wire.FrameMessage, More: flags&0x01 == 0x01, Body: payload}, nil
+	return unsealedFrame(flags, payload), nil
 }
 
 // Close zeros the transient secret and any retained shared keys.
@@ -312,8 +300,5 @@ func (c *ClientState) Close() {
 	}
 	if c.afterReady != nil {
 		c.afterReady.Zero()
-	}
-	if c.vouchShared != nil {
-		c.vouchShared.Zero()
 	}
 }

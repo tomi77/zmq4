@@ -191,10 +191,10 @@ override per-socket as policy dictates.
 //                                       F4 does NOT emit a wire-level ERROR back; F5 owns close (see §6.4).
 //   any error from mech.Unwrap          wrapped via fmt.Errorf with %w.
 //
-// FrameMessage frames are passed through mech.Unwrap (NULL/PLAIN: alias;
-// CURVE: not expected on this path — see §6.4). FrameCommand frames are
-// inspected by name:
-//   wire.MessageCommandName    → mech.Unwrap (CURVE post-handshake data).
+// Under CURVE every frame goes to mech.Unwrap, which rejects anything but
+// an encrypted MESSAGE (amended 2026-12-22). Otherwise FrameMessage frames
+// pass through mech.Unwrap (alias) and FrameCommand frames are inspected
+// by name:
 //   "ERROR"                    → return *ErrPeerError with parsed reason.
 //   anything else (SUBSCRIBE,
 //   CANCEL, PING, PONG, …)     → return verbatim to F5.
@@ -205,9 +205,9 @@ func (c *Conn) ReadFrame() (wire.Frame, error)
 // atomic on the wire). Body ownership rules per F2c: F4 reads f.Body
 // synchronously and never retains a reference after WriteFrame returns.
 //
-// FrameMessage frames are run through mech.Wrap (NULL/PLAIN: alias;
-// CURVE: encrypted into a MESSAGE command frame). FrameCommand frames
-// are sent verbatim — F5 owns command-name correctness.
+// All frames are run through mech.Wrap (NULL/PLAIN: alias; CURVE:
+// encrypted into a MESSAGE, commands included — amended 2026-12-22).
+// F5 owns command-name correctness.
 //
 // Returns:
 //   net.ErrClosed / io.ErrClosedPipe    after Close().
@@ -608,12 +608,11 @@ f, err := c.fr.ReadFrame()
 if err != nil:
     return wire.Frame{}, err   // includes io.EOF, ErrFrameTooLarge, etc.
 
-if f.Kind == wire.FrameMessage:
+if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE":
     return c.mech.Unwrap(f)
-    // NULL/PLAIN: pass-through (alias). CURVE: not expected on this path
-    // — CURVE wraps user data into MESSAGE commands, so a FrameMessage
-    // arriving for a CURVE conn is a peer protocol error. CURVE.Unwrap
-    // returns a mech-specific error which F4 forwards via %w.
+    // NULL/PLAIN: pass-through (alias). CURVE: every frame, commands
+    // included, arrives as a message frame carrying an encrypted MESSAGE;
+    // Unwrap rejects anything else (amended 2026-12-22).
 
 // f.Kind == FrameCommand
 cmd, err := wire.ParseCommand(f.Body)
@@ -621,8 +620,6 @@ if err != nil:
     return wire.Frame{}, fmt.Errorf("conn: bad post-handshake command: %w", err)
 
 switch cmd.Name {
-case wire.MessageCommandName:
-    return c.mech.Unwrap(f)            // CURVE-only data path.
 case wire.ErrorCommandName:
     ec, perr := wire.ParseError(cmd)
     if perr != nil:

@@ -38,10 +38,10 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 	if err != nil {
 		return wire.Frame{}, err
 	}
-	if f.Kind == wire.FrameMessage {
-		// NULL/PLAIN: alias pass-through. CURVE: not expected on this
-		// path — CURVE wraps user data into MESSAGE commands. CURVE.Unwrap
-		// returns its own error which we forward via %w.
+	// CURVE carries everything, commands included, inside MESSAGE frames;
+	// Unwrap rejects anything else, so unauthenticated frames never get
+	// through. For NULL/PLAIN Unwrap is an alias pass-through.
+	if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
 		return c.mech.Unwrap(f)
 	}
 	// f.Kind == FrameCommand
@@ -50,8 +50,6 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 		return wire.Frame{}, fmt.Errorf("conn: bad post-handshake command: %w", perr)
 	}
 	switch cmd.Name {
-	case wire.MessageCommandName:
-		return c.mech.Unwrap(f) // CURVE-only data path.
 	case wire.ErrorCommandName:
 		ec, eperr := wire.ParseError(cmd)
 		if eperr != nil {
@@ -117,17 +115,13 @@ func (c *Conn) WriteFrame(f wire.Frame) error {
 		return net.ErrClosed
 	}
 
-	if f.Kind == wire.FrameMessage {
-		out, err := c.mech.Wrap(f)
-		if err != nil {
-			return fmt.Errorf("conn: mech.Wrap: %w", err)
-		}
-		return c.fw.WriteFrame(out)
+	// Commands go through Wrap too: CURVE encrypts them, NULL/PLAIN pass
+	// them through. F5 owns command-name correctness.
+	out, err := c.mech.Wrap(f)
+	if err != nil {
+		return fmt.Errorf("conn: mech.Wrap: %w", err)
 	}
-	// FrameCommand: F5 owns command-name correctness; F4 sends verbatim
-	// (RFC 25 — only MESSAGE commands are encrypted; SUBSCRIBE/CANCEL/
-	// PING/PONG go plaintext even under CURVE).
-	return c.fw.WriteFrame(f)
+	return c.fw.WriteFrame(out)
 }
 
 // PeerMetadata returns the metadata advertised by the peer in handshake.
