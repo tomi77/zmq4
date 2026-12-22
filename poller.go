@@ -123,6 +123,15 @@ const (
 	tagWakeup
 )
 
+func (sb *socketBase) closed() bool {
+	select {
+	case <-sb.closeCh:
+		return true
+	default:
+		return false
+	}
+}
+
 // phase1 does a non-blocking scan across all registered entries.
 // Returns all sockets that satisfy their event mask right now.
 func phase1(items []pollEntry) []Event {
@@ -131,7 +140,7 @@ func phase1(items []pollEntry) []Event {
 		pipes := item.base.pipes.all()
 		var got Events
 		if item.events&POLLIN != 0 {
-			if item.base.pipes.nDeparted.Load() > 0 {
+			if item.base.pipes.nDeparted.Load() > 0 || len(item.base.inbox) > 0 {
 				got |= POLLIN
 			}
 			for _, pp := range pipes {
@@ -142,6 +151,9 @@ func phase1(items []pollEntry) []Event {
 			}
 		}
 		if item.events&POLLOUT != 0 {
+			if item.base.neverBlocks && !item.base.closed() {
+				got |= POLLOUT
+			}
 			for _, pp := range item.base.pipes.sendable() {
 				if len(pp.outCh) < cap(pp.outCh) {
 					got |= POLLOUT
@@ -232,6 +244,8 @@ func buildCases(items []pollEntry, timerCh <-chan time.Time) ([]reflect.SelectCa
 		appendCase(reflect.ValueOf(item.base.pipes.currentAdded()), tagRebuild)
 		pipes := item.base.pipes.all()
 		if item.events&POLLIN != 0 {
+			// nil, and so never ready, except on XPUB.
+			appendCase(reflect.ValueOf(item.base.inboxReady), tagWakeup)
 			for _, pp := range pipes {
 				appendCase(reflect.ValueOf(pp.inReady), tagWakeup)
 			}

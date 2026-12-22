@@ -104,9 +104,9 @@ Each peer has a send queue and a receive queue, 1000 messages each by default
 
 When a send queue is full, `PUB` and `XPUB` drop the message for that peer. The
 other sending sockets make `Send` wait until there is room, the context is done
-or the socket closes. `WithSndHWMPolicy(zmq4.Block)` or
-`WithSndHWMPolicy(zmq4.Drop)` changes that; `REQ` always waits. Unlike `libzmq`,
-`ROUTER` waits by default too, so one slow peer can hold up its sender.
+or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
+`PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. Unlike
+`libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.
 
 A full receive queue stops reading from that peer, which pushes back on the
 sender. The exception is `XPUB`: it keeps up to 64 subscription notifications
@@ -154,8 +154,8 @@ for _, ev := range ready {
 ```
 
 A `Poller` belongs to one goroutine. `POLLOUT` means that some peer has room in
-its queue, whatever the `REQ`/`REP` turn is. `PUB` and `XPUB` never report
-ready: neither `POLLOUT` nor, for `XPUB`, `POLLIN` for waiting subscriptions.
+its queue, whatever the `REQ`/`REP` turn is. `PUB` and `XPUB` are always ready
+for `POLLOUT`; `XPUB` is ready for `POLLIN` while subscriptions wait for `Recv`.
 
 ## Security
 
@@ -210,8 +210,7 @@ router := zap.NewRouter(zap.HandlerFunc(func(r zap.Request) (zap.Reply, error) {
 defer router.Close() // after the sockets that use it
 
 rep := zmq4.NewREP(
-	// Required but not called: ZAP takes its place.
-	zmq4.WithPLAINServer(func(_, _ []byte) error { return nil }),
+	zmq4.WithPLAINServer(nil), // ZAP decides
 	zmq4.WithZAPDomain(router, "global"),
 )
 ```
