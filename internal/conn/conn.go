@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tomi77/zmq4/internal/security"
 	"github.com/tomi77/zmq4/internal/wire"
@@ -31,6 +32,9 @@ type Conn struct {
 	closed      atomic.Bool
 	pongPending atomic.Bool
 	msgFrames   [wire.MsgMaxFrames]wire.Frame // scratch for WriteMsg, used under writeMu
+
+	live *liveness     // nil on inproc connections
+	stop chan struct{} // stops sendPings; nil if we send none
 }
 
 // ReadFrame reads one post-handshake application frame. NOT goroutine-safe.
@@ -67,9 +71,12 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 			if pperr != nil {
 				return wire.Frame{}, fmt.Errorf("conn: malformed PING: %w", pperr)
 			}
+			if c.live != nil {
+				c.live.peerTTL = time.Duration(ping.TTL) * ttlUnit
+			}
 			c.pong(ping.Context)
 		case wire.PongCommandName:
-			// We send no PINGs, so there is nothing to match it with.
+			// Any traffic shows the peer is alive; there is nothing else to do.
 		default:
 			// SUBSCRIBE / CANCEL / unknown — pass through to F5.
 			return f, nil
@@ -177,6 +184,9 @@ func (c *Conn) PeerMetadata() wire.Metadata { return c.peerMeta }
 func (c *Conn) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
+	}
+	if c.stop != nil {
+		close(c.stop)
 	}
 	return c.raw.Close()
 }

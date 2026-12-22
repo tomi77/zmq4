@@ -6,6 +6,9 @@ Pure-Go [ZeroMQ](https://zeromq.org/) speaking [ZMTP 3.1](https://rfc.zeromq.org
 
 Peers have to speak ZMTP 3.1: with `libzmq` that means 4.3.3 or newer.
 
+`WithHeartbeat(interval, timeout)` sends `PING` and drops a peer that has gone
+silent; it is off by default.
+
 ## Installation
 
 ```sh
@@ -200,7 +203,6 @@ goroutine scheduling.
 ## Non-goals (for now)
 
 - Backwards compatibility with ZMTP 3.0 / 2.0 / 1.0.
-- Sending heartbeats. `PING` from a peer is answered, but a silent dead peer is not detected.
 - Draft socket types (`CLIENT`/`SERVER`, `RADIO`/`DISH`, `SCATTER`/`GATHER`, `STREAM`).
 - Higher-level patterns (Majordomo, Clone, Freelance, Zyre) — those may live in separate modules later.
 

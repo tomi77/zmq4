@@ -1,6 +1,10 @@
 package conn
 
-import "github.com/tomi77/zmq4/internal/wire"
+import (
+	"time"
+
+	"github.com/tomi77/zmq4/internal/wire"
+)
 
 // config holds resolved F4 limits for one handshake. Built from defaults
 // and Option callbacks at the entry of ClientHandshake / ServerHandshake.
@@ -8,6 +12,10 @@ type config struct {
 	maxMetadataSize         int
 	maxHandshakeCommandSize int
 	maxFrameBodySize        int64
+
+	// Zero disables heartbeats.
+	heartbeatInterval time.Duration
+	heartbeatTimeout  time.Duration
 }
 
 // Defaults match spec §3.2.
@@ -56,6 +64,16 @@ func WithMaxHandshakeCommandSize(n int) Option {
 		panic("conn: WithMaxHandshakeCommandSize: n must be positive")
 	}
 	return func(c *config) { c.maxHandshakeCommandSize = n }
+}
+
+// WithHeartbeat sends a PING every interval and drops the connection if
+// nothing arrives within timeout of one. Panics unless both are positive. It has
+// no effect on inproc connections.
+func WithHeartbeat(interval, timeout time.Duration) Option {
+	if interval <= 0 || timeout <= 0 {
+		panic("conn: WithHeartbeat: interval and timeout must be positive")
+	}
+	return func(c *config) { c.heartbeatInterval, c.heartbeatTimeout = interval, timeout }
 }
 
 // WithMaxFrameBodySize caps the body of post-handshake frames. Default

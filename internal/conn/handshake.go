@@ -412,17 +412,31 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		}
 		c = &Conn{
 			raw:      raw,
-			fr:       wire.NewFrameReader(bufio.NewReader(raw), wire.WithMaxBodySize(maxBody)),
 			fw:       fw,
 			mech:     mech,
 			peerMeta: peerMeta,
 		}
+		// inproc peers cannot go away unnoticed: no heartbeat, no TTL.
+		var source io.Reader = raw
+		if _, inproc := c.InprocPairID(); !inproc {
+			c.live = &liveness{raw: raw}
+			if cfg.heartbeatInterval > 0 {
+				c.live.maxIdle = cfg.heartbeatInterval + cfg.heartbeatTimeout
+			}
+			source = c.live
+		}
+		c.fr = wire.NewFrameReader(bufio.NewReader(source), wire.WithMaxBodySize(maxBody))
 		return nil
 	})
 
 	if err != nil {
 		_ = raw.Close()
 		return nil, err
+	}
+	// Started only now, so that no failure path has to stop it.
+	if c.live != nil && c.live.maxIdle > 0 {
+		c.stop = make(chan struct{})
+		go c.sendPings(cfg.heartbeatInterval, cfg.heartbeatTimeout)
 	}
 	return c, nil
 }

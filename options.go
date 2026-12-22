@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/security"
 	"github.com/tomi77/zmq4/internal/security/curve"
 	"github.com/tomi77/zmq4/internal/security/null"
@@ -42,6 +43,9 @@ type socketConfig struct {
 	monitorCh        chan<- SocketEvent // non-nil when WithMonitor is used
 	linger           time.Duration      // how long Close flushes send queues; default 0
 	maxFrameSize     int64              // body limit of a received frame; default wire.MaxFrameBodySize
+
+	heartbeatInterval time.Duration // how often a PING is sent; 0 = never
+	heartbeatTimeout  time.Duration
 }
 
 // localMeta returns the metadata this socket advertises in handshake as
@@ -224,6 +228,29 @@ func WithMaxFrameSize(n int64) Option {
 		panic("zmq4: WithMaxFrameSize: n must be > 0")
 	}
 	return func(cfg *socketConfig) { cfg.maxFrameSize = n }
+}
+
+// WithHeartbeat sends a PING to every peer each interval, and drops a
+// connection on which nothing arrives within timeout of one. It finds peers
+// that vanished without closing the connection. Off by default; not used on
+// inproc. Panics unless both durations are positive.
+//
+// A socket whose application is not reading cannot answer the peer's PINGs.
+// It keeps the connection only if it sends heartbeats itself.
+func WithHeartbeat(interval, timeout time.Duration) Option {
+	if interval <= 0 || timeout <= 0 {
+		panic("zmq4: WithHeartbeat: interval and timeout must be > 0")
+	}
+	return func(cfg *socketConfig) { cfg.heartbeatInterval, cfg.heartbeatTimeout = interval, timeout }
+}
+
+// connOptions returns the settings of each connection.
+func (cfg *socketConfig) connOptions() []conn.Option {
+	opts := []conn.Option{conn.WithMaxFrameBodySize(cfg.maxFrameSize)}
+	if cfg.heartbeatInterval > 0 {
+		opts = append(opts, conn.WithHeartbeat(cfg.heartbeatInterval, cfg.heartbeatTimeout))
+	}
+	return opts
 }
 
 // WithSndHWM sets the outbound pipe queue capacity. Panics if n <= 0.

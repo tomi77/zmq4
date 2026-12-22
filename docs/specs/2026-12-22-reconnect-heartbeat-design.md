@@ -17,8 +17,9 @@ Each stage is its own pull request: frame limit, heartbeat, reconnect, README.
 ## 2. `WithHeartbeat(interval, timeout)`
 
 - Off by default. Lives in `internal/conn`, so it covers every socket type.
-- A goroutine per connection writes `PING` every `interval`, with `timeout` as
-  its TTL. Write errors are ignored: the reader notices a dead connection, and
+- A goroutine per connection writes `PING` every `interval`, with
+  `interval + timeout` as its TTL: `libzmq` drops a peer it has not heard from
+  within the TTL, so a shorter one would break idle connections. Write errors are ignored: the reader notices a dead connection, and
   unread data is not discarded.
 - The connection is dropped if nothing arrives within `timeout` of a `PING`,
   that is, if a read waits `interval + timeout`. The deadline is set before each
