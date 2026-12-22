@@ -446,6 +446,26 @@ func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh, added <-chan str
 	}
 }
 
+// sendToAny queues pm on the next available peer, moving on to another one if
+// the chosen peer leaves first. before, if non-nil, runs on each pipe tried.
+func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pipe)) (*pipe, error) {
+	for {
+		p, err := sb.sendWaitPipe(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if before != nil {
+			before(p)
+		}
+		switch p.send(pm, sb.closeCh) {
+		case sendQueued:
+			return p, nil
+		case sendRefused:
+			return nil, ErrClosed
+		}
+	}
+}
+
 // sendWaitPipe waits until a pipe is available for sending, then returns it.
 func (sb *socketBase) sendWaitPipe(ctx context.Context) (*pipe, error) {
 	for {

@@ -558,6 +558,13 @@ stays in "sent" state, as libzmq does: `Recv` may be retried and `Send`
 returns `ErrState`. Going idle let the late reply be read as the answer to the
 next request. `Send` also discards anything already queued on the chosen pipe.
 
+**Amendment (2026-12-22), connection end:** when a pipe's reader exits while
+the socket stays open, it removes the pipe, closes the connection and closes
+`pipe.done`, which stops the writer (previously both the goroutine and the
+descriptor leaked). A `Send` waiting on that pipe's full queue is released:
+PUSH, DEALER, PAIR and REQ pick another peer, ROUTER returns `ErrNoRoute`, and
+REP drops the reply.
+
 **Envelope management in REQ:**
 - `Send`: prepends one empty frame (`wire.Frame{Kind: FrameMessage, More: true, Body: nil}`) before the first payload frame.
 - `Recv`: reads frames until the first empty delimiter, then collects

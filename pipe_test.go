@@ -105,7 +105,7 @@ func TestPipeSendBlock(t *testing.T) {
 	p := newPipe(nil, nil, 1, 1000, Block)
 	p.outCh <- pipeMsg{body: Message{[]byte("first")}} // fill the queue manually
 
-	sent := make(chan bool, 1)
+	sent := make(chan sendResult, 1)
 	go func() {
 		sent <- p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh)
 	}()
@@ -120,9 +120,9 @@ func TestPipeSendBlock(t *testing.T) {
 	// Drain the queue — unblocks the goroutine.
 	<-p.outCh
 	select {
-	case ok := <-sent:
-		if !ok {
-			t.Fatal("send returned false, want true")
+	case r := <-sent:
+		if r != sendQueued {
+			t.Fatalf("send = %d, want sendQueued", r)
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("send did not unblock after drain")
@@ -136,9 +136,9 @@ func TestPipeSendDrop(t *testing.T) {
 	p := newPipe(nil, nil, 1, 1000, Drop)
 	p.outCh <- pipeMsg{body: Message{[]byte("first")}} // fill the queue
 
-	ok := p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh)
-	if ok {
-		t.Fatal("send with Drop policy on full queue should return false")
+	r := p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh)
+	if r != sendRefused {
+		t.Fatalf("send with Drop policy on full queue = %d, want sendRefused", r)
 	}
 	if len(p.outCh) != 1 {
 		t.Fatalf("outCh len: got %d, want 1 (original message still there)", len(p.outCh))
@@ -152,9 +152,9 @@ func TestPipeSendClosedSocket(t *testing.T) {
 	p := newPipe(nil, nil, 1, 1000, Block)
 	p.outCh <- pipeMsg{body: Message{[]byte("fill")}} // fill so Block would normally block
 
-	ok := p.send(pipeMsg{body: Message{[]byte("msg")}}, closeCh)
-	if ok {
-		t.Fatal("send to closed socket should return false")
+	r := p.send(pipeMsg{body: Message{[]byte("msg")}}, closeCh)
+	if r != sendRefused {
+		t.Fatalf("send to closed socket = %d, want sendRefused", r)
 	}
 }
 

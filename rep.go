@@ -76,7 +76,8 @@ func (s *REP) Send(ctx context.Context, msg Message) error {
 
 	// Send envelope frames (incl. empty delimiter) followed by payload without
 	// allocating a combined Message slice.
-	if !p.send(pipeMsg{prefix: env, body: msg}, s.base.closeCh) {
+	// A reply to a peer that has left is dropped.
+	if p.send(pipeMsg{prefix: env, body: msg}, s.base.closeCh) == sendRefused {
 		return ErrClosed
 	}
 	return nil

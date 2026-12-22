@@ -21,6 +21,7 @@ type pubPipe struct {
 	subsPtr atomic.Pointer[[][]byte] // copy-on-write; matches() reads are lock-free
 
 	wg        sync.WaitGroup
+	done      chan struct{}  // closed by subReader; stops writer
 	subNotify chan<- Message // non-nil for XPUB: subscription frames go here
 }
 
@@ -29,6 +30,7 @@ func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
 		conn:      c,
 		outCh:     make(chan Message, sndHWM),
 		subNotify: subNotify,
+		done:      make(chan struct{}),
 	}
 	pp.subsPtr.Store(&[][]byte{})
 	return pp
@@ -36,7 +38,11 @@ func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
 
 func (pp *pubPipe) subReader(ps *pubPipeSet) {
 	defer pp.wg.Done()
-	defer ps.remove(pp)
+	defer func() {
+		ps.remove(pp)
+		pp.conn.Close()
+		close(pp.done)
+	}()
 	for {
 		f, err := pp.conn.ReadFrame()
 		if err != nil {
@@ -97,6 +103,8 @@ func (pp *pubPipe) writer(closeCh <-chan struct{}) {
 		select {
 		case msg := <-pp.outCh:
 			sendFrames(pp.conn, nil, msg) //nolint:errcheck
+		case <-pp.done:
+			return
 		case <-closeCh:
 			return
 		}

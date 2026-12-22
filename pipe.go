@@ -67,6 +67,10 @@ type pipe struct {
 	// inChClosed is set true immediately before close(inCh). Allows PAIR's
 	// exclusivePeer hook to detect a dead pipe without draining the channel.
 	inChClosed atomic.Bool
+
+	// done is closed by readLoop when the connection ends while the socket stays
+	// open. It stops writeLoop and releases senders waiting for queue space.
+	done chan struct{}
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -79,6 +83,7 @@ func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow Overflo
 		inReady:   make(chan struct{}, 1),
 		outReady:  make(chan struct{}, 1),
 		linkReady: make(chan struct{}),
+		done:      make(chan struct{}),
 	}
 }
 
@@ -146,6 +151,9 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			// Genuinely not linked yet; socket closed before link established.
 			ps.remove(p)
 			p.closeInCh()
+			if p.conn != nil {
+				p.conn.Close()
+			}
 			return
 		}
 	}
@@ -156,10 +164,11 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	var selfClose bool
 
 	defer func() {
-		if !selfClose {
-			ps.remove(p)
+		if selfClose {
+			return // socket.close() owns the cleanup
 		}
-		if p.onDisconnect != nil && !selfClose {
+		ps.remove(p)
+		if p.onDisconnect != nil {
 			// Peer disconnected (inproc or conn-based): emit EventDisconnected
 			// unless our socket is also shutting down simultaneously.
 			select {
@@ -171,6 +180,12 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 				}
 			}
 		}
+		// Release the connection and the writer. ps.remove comes first so that a
+		// sender woken by done does not pick this pipe again.
+		if p.conn != nil {
+			p.conn.Close()
+		}
+		close(p.done)
 	}()
 
 	if inproc {
@@ -214,6 +229,7 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 				default:
 				}
 			case <-closeCh:
+				selfClose = true
 				return
 			}
 			msg = make(Message, 0, 2)
@@ -277,6 +293,8 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 			case p.outReady <- struct{}{}:
 			default:
 			}
+		case <-p.done:
+			return
 		case <-closeCh:
 			return
 		}
@@ -334,6 +352,8 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 			case p.outReady <- struct{}{}:
 			default:
 			}
+		case <-link.closed:
+			return
 		case <-closeCh:
 			return
 		}
@@ -354,24 +374,50 @@ func buildInprocMsg(pm pipeMsg) Message {
 	return msg
 }
 
+// sendResult is the outcome of pipe.send.
+type sendResult int
+
+const (
+	sendQueued   sendResult = iota
+	sendRefused             // socket closing (Block) or queue full (Drop)
+	sendPeerGone            // the connection ended; nothing will drain the queue
+)
+
 // send enqueues pm for delivery according to the pipe's overflow policy.
-// Returns true if the message was queued, false if the socket is closing (Block)
-// or the queue is full (Drop).
-func (p *pipe) send(pm pipeMsg, closeCh <-chan struct{}) bool {
+func (p *pipe) send(pm pipeMsg, closeCh <-chan struct{}) sendResult {
+	select {
+	case <-p.done:
+		return sendPeerGone
+	default:
+	}
 	switch p.overflow {
 	case Drop:
 		select {
 		case p.outCh <- pm:
-			return true
+			return sendQueued
 		default:
-			return false
+			return sendRefused
 		}
 	default: // Block
+		// Try without blocking first: single-case selects are much cheaper
+		// than the three-way wait below.
+		select {
+		case <-closeCh:
+			return sendRefused
+		default:
+		}
 		select {
 		case p.outCh <- pm:
-			return true
+			return sendQueued
+		default:
+		}
+		select {
+		case p.outCh <- pm:
+			return sendQueued
 		case <-closeCh:
-			return false
+			return sendRefused
+		case <-p.done:
+			return sendPeerGone
 		}
 	}
 }

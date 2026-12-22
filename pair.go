@@ -58,14 +58,8 @@ func (s *PAIR) Connect(ctx context.Context, endpoint string) error {
 // Send waits for the peer to be connected, then sends msg.
 // Returns ErrClosed after Close.
 func (s *PAIR) Send(ctx context.Context, msg Message) error {
-	p, err := s.base.sendWaitPipe(ctx)
-	if err != nil {
-		return err
-	}
-	if !p.send(pipeMsg{body: msg}, s.base.closeCh) {
-		return ErrClosed
-	}
-	return nil
+	_, err := s.base.sendToAny(ctx, pipeMsg{body: msg}, nil)
+	return err
 }
 
 // Recv waits for a message from the peer.
