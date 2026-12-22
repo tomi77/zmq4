@@ -1,0 +1,45 @@
+// Package curve holds the keys and options of the CURVE security mechanism
+// (RFC 25/26), for use with zmq4.WithCURVE and zmq4.WithCURVEServer.
+//
+//	serverPub, serverSec, err := curve.GenerateKeyPair(nil)
+//	rep := zmq4.NewREP(zmq4.WithCURVEServer(curve.ServerOptions{
+//		OurPublicKey: serverPub,
+//		OurSecretKey: &serverSec,
+//		Authorizer: func(client curve.PublicKey, _ curve.Metadata) error {
+//			return nil // accept every client
+//		},
+//	}))
+//
+// Keys are raw 32-byte values; Z85 armoring is up to the application.
+package curve
+
+import (
+	"io"
+
+	"github.com/tomi77/zmq4/internal/security/curve"
+	"github.com/tomi77/zmq4/internal/wire"
+)
+
+type (
+	// PublicKey is a Curve25519 public key.
+	PublicKey = curve.PublicKey
+	// SecretKey is a Curve25519 secret key. Call Zero when done with it.
+	SecretKey = curve.SecretKey
+	// ClientOptions configures the connecting side.
+	ClientOptions = curve.ClientOptions
+	// ServerOptions configures the binding side.
+	ServerOptions = curve.ServerOptions
+	// Authorizer decides whether a client key may connect; a non-nil error
+	// rejects it.
+	Authorizer = curve.Authorizer
+	// Metadata is the list of properties a peer sends during the handshake.
+	Metadata = wire.Metadata
+	// MetadataProperty is one name/value pair of Metadata.
+	MetadataProperty = wire.MetadataProperty
+)
+
+// GenerateKeyPair returns a new long-term key pair read from r, or from
+// crypto/rand.Reader if r is nil.
+func GenerateKeyPair(r io.Reader) (PublicKey, SecretKey, error) {
+	return curve.GenerateKeyPair(r)
+}

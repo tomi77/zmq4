@@ -94,6 +94,24 @@ zmq4.NewREQ(zmq4.WithCURVE(clientOptions))               // client
 zmq4.NewREP(zmq4.WithCURVEServer(serverOptions))         // server
 ```
 
+Keys and options come from the [`curve`](./curve/) package:
+
+```go
+serverPub, serverSec, err := curve.GenerateKeyPair(nil)
+serverOptions := curve.ServerOptions{
+	OurPublicKey: serverPub,
+	OurSecretKey: &serverSec,
+	Authorizer:   func(curve.PublicKey, curve.Metadata) error { return nil }, // accept all
+}
+
+clientPub, clientSec, err := curve.GenerateKeyPair(nil)
+clientOptions := curve.ClientOptions{
+	ServerKey:    serverPub,
+	OurPublicKey: clientPub,
+	OurSecretKey: &clientSec,
+}
+```
+
 See [`examples/curve-security/`](./examples/curve-security/) for a self-contained CURVE example.
 
 > CURVE was made compatible with `libzmq` after `v1.0.0` and does not

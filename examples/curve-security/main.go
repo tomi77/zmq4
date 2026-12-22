@@ -5,13 +5,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"net"
 
 	"github.com/tomi77/zmq4"
-	"github.com/tomi77/zmq4/internal/security/curve"
-	"github.com/tomi77/zmq4/internal/wire"
+	"github.com/tomi77/zmq4/curve"
 )
 
 func main() {
@@ -19,13 +17,13 @@ func main() {
 	ep := freePort()
 
 	// Generate long-term key pairs for server and client.
-	serverPub, serverSec, err := curve.GenerateKeyPair(rand.Reader)
+	serverPub, serverSec, err := curve.GenerateKeyPair(nil)
 	if err != nil {
 		panic(err)
 	}
 	defer serverSec.Zero()
 
-	clientPub, clientSec, err := curve.GenerateKeyPair(rand.Reader)
+	clientPub, clientSec, err := curve.GenerateKeyPair(nil)
 	if err != nil {
 		panic(err)
 	}
@@ -35,7 +33,7 @@ func main() {
 	serverOpts := curve.ServerOptions{
 		OurPublicKey: serverPub,
 		OurSecretKey: &serverSec,
-		Authorizer:   func(_ curve.PublicKey, _ wire.Metadata) error { return nil },
+		Authorizer:   func(_ curve.PublicKey, _ curve.Metadata) error { return nil },
 	}
 
 	rep := zmq4.NewREP(zmq4.WithCURVEServer(serverOpts))
