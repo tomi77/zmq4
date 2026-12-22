@@ -1,0 +1,129 @@
+//go:build libzmq
+
+package libzmq
+
+import (
+	"context"
+	"net"
+	"testing"
+	"time"
+
+	pz "github.com/pebbe/zmq4"
+	"github.com/tomi77/zmq4"
+)
+
+const timeout = 2 * time.Second
+
+func ctx(t *testing.T) context.Context {
+	t.Helper()
+	c, cancel := context.WithTimeout(context.Background(), timeout)
+	t.Cleanup(cancel)
+	return c
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func freeEndpoint(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	defer ln.Close()
+	return "tcp://" + ln.Addr().String()
+}
+
+// peer returns a libzmq socket that never blocks a test forever.
+func peer(t *testing.T, kind pz.Type) *pz.Socket {
+	t.Helper()
+	s, err := pz.NewSocket(kind)
+	check(t, err)
+	t.Cleanup(func() { s.Close() })
+	check(t, s.SetLinger(0))
+	check(t, s.SetRcvtimeo(timeout))
+	check(t, s.SetSndtimeo(timeout))
+	return s
+}
+
+// deliver publishes until the subscriber receives (slow joiner).
+func deliver(t *testing.T, send, recv func() error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		check(t, send())
+		if recv() == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing was delivered")
+		}
+	}
+}
+
+func TestPUBToLibzmqSUB(t *testing.T) {
+	ep := freeEndpoint(t)
+	pub := zmq4.NewPUB()
+	t.Cleanup(func() { pub.Close() })
+	check(t, pub.Bind(ctx(t), ep))
+	sub := peer(t, pz.SUB)
+	check(t, sub.SetRcvtimeo(50*time.Millisecond))
+	check(t, sub.SetSubscribe("a"))
+	check(t, sub.Connect(ep))
+	deliver(t,
+		func() error { return pub.Send(ctx(t), zmq4.NewStringMsg("a")) },
+		func() error { _, err := sub.Recv(0); return err })
+}
+
+func TestXPUBSeesLibzmqSubscription(t *testing.T) {
+	ep := freeEndpoint(t)
+	xpub := zmq4.NewXPUB()
+	t.Cleanup(func() { xpub.Close() })
+	check(t, xpub.Bind(ctx(t), ep))
+	sub := peer(t, pz.SUB)
+	check(t, sub.SetSubscribe("a"))
+	check(t, sub.Connect(ep))
+	m, err := xpub.Recv(ctx(t))
+	check(t, err)
+	if m.String() != "\x01a" {
+		t.Fatalf("got %q", m.String())
+	}
+}
+
+func TestSUBFromLibzmqPUB(t *testing.T) {
+	ep := freeEndpoint(t)
+	pub := peer(t, pz.PUB)
+	check(t, pub.Bind(ep))
+	sub := zmq4.NewSUB()
+	t.Cleanup(func() { sub.Close() })
+	check(t, sub.Subscribe("a"))
+	check(t, sub.Connect(ctx(t), ep))
+	deliver(t,
+		func() error { _, err := pub.Send("a", 0); return err },
+		func() error {
+			c, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			_, err := sub.Recv(c)
+			return err
+		})
+}
+
+func TestLibzmqPLAINClient(t *testing.T) {
+	ep := freeEndpoint(t)
+	router := zmq4.NewROUTER(zmq4.WithPLAINServer(func(_, _ []byte) error { return nil }))
+	t.Cleanup(func() { router.Close() })
+	check(t, router.Bind(ctx(t), ep))
+	dealer := peer(t, pz.DEALER)
+	check(t, dealer.SetPlainUsername("u"))
+	check(t, dealer.SetPlainPassword("p"))
+	check(t, dealer.Connect(ep))
+	_, err := dealer.Send("hi", 0)
+	check(t, err)
+	m, err := router.Recv(ctx(t))
+	check(t, err)
+	if string(m[1]) != "hi" {
+		t.Fatalf("got %q", [][]byte(m))
+	}
+}
