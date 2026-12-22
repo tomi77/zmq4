@@ -21,11 +21,11 @@ const msgMaxFrames = MsgMaxFrames
 // are emitted in a single writev syscall. Otherwise the standard
 // library falls back to two sequential Writes.
 type FrameWriter struct {
-	w        io.Writer
-	header   [9]byte
-	bufsArr  [2][]byte // backing array for the per-call net.Buffers slice
-	msgHdrs  [msgMaxFrames][9]byte        // header scratch for WriteMsg
-	msgBufs  [msgMaxFrames * 2][]byte    // buffers scratch for WriteMsg
+	w       io.Writer
+	header  [9]byte
+	bufsArr [2][]byte                // backing array for the per-call net.Buffers slice
+	msgHdrs [msgMaxFrames][9]byte    // header scratch for WriteMsg
+	msgBufs [msgMaxFrames * 2][]byte // buffers scratch for WriteMsg
 }
 
 // NewFrameWriter returns a FrameWriter wrapping w.

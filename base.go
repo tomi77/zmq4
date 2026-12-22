@@ -97,13 +97,13 @@ var compatiblePeers = map[string]map[string]bool{
 // socketBase holds shared goroutine and lifecycle machinery for all socket
 // types. Concrete types embed socketBase.
 type socketBase struct {
-	cfg         *socketConfig
-	pipes       *pipeSet
-	closeCh     chan struct{}
-	closeOnce   sync.Once
+	cfg       *socketConfig
+	pipes     *pipeSet
+	closeCh   chan struct{}
+	closeOnce sync.Once
 	// abortCh is closed when a closing socket gives up on unsent messages.
-	abortCh   chan struct{}
-	abortOnce sync.Once
+	abortCh     chan struct{}
+	abortOnce   sync.Once
 	wg          sync.WaitGroup // tracks acceptor + handshake goroutines
 	listeners   []net.Listener
 	listenersMu sync.Mutex

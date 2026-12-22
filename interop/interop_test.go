@@ -36,11 +36,11 @@ import (
 // ----------------------------------------------------------------------------
 
 type interopRow struct {
-	dir      fixture.Role      // RoleDialer = Go dials; RoleListener = Go listens
-	pair     string            // "reqrep" or "dealerrouter"
+	dir      fixture.Role // RoleDialer = Go dials; RoleListener = Go listens
+	pair     string       // "reqrep" or "dealerrouter"
 	mech     fixture.Mechanism
-	scheme   string // "tcp" or "ipc"
-	scenario fixture.Scenario  // ScenarioSingle or ScenarioMultipart
+	scheme   string           // "tcp" or "ipc"
+	scenario fixture.Scenario // ScenarioSingle or ScenarioMultipart
 }
 
 func buildMatrix() []interopRow {

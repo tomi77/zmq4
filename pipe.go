@@ -47,8 +47,8 @@ type pipe struct {
 
 	// Inproc fast path (optimization C). Set by linkInproc before start().
 	// Both fields are nil for TCP/IPC pipes.
-	peer       *pipe        // direct delivery target; writeLoop skips ZMTP
-	inprocLink *inprocLink  // shared lifecycle signal; both readLoops watch it
+	peer       *pipe       // direct delivery target; writeLoop skips ZMTP
+	inprocLink *inprocLink // shared lifecycle signal; both readLoops watch it
 
 	// linkReady is closed when the link decision is made (either linkInproc or
 	// markNonInproc). readLoop and writeLoop block on linkReady at startup so
@@ -448,10 +448,10 @@ func buildInprocMsg(pm pipeMsg) Message {
 type sendResult int
 
 const (
-	sendQueued   sendResult = iota
-	sendRefused             // socket closing (Block) or queue full (Drop)
-	sendPeerGone            // the connection ended; nothing will drain the queue
-	sendCancelled           // cancel closed while waiting for queue space
+	sendQueued    sendResult = iota
+	sendRefused              // socket closing (Block) or queue full (Drop)
+	sendPeerGone             // the connection ended; nothing will drain the queue
+	sendCancelled            // cancel closed while waiting for queue space
 )
 
 // send enqueues pm for delivery according to the pipe's overflow policy.

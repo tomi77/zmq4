@@ -51,8 +51,8 @@ func tcpAddr() string {
 }
 
 var benchTransports = []struct {
-	name    string
-	addrFn  func() string
+	name   string
+	addrFn func() string
 }{
 	{"inproc", inprocAddr},
 	{"tcp", tcpAddr},

@@ -34,9 +34,9 @@ type passThroughMech struct{}
 func (passThroughMech) Receive(wire.Command) (*wire.Command, bool, error) { return nil, true, nil }
 func (passThroughMech) Wrap(f wire.Frame) (wire.Frame, error)             { return f, nil }
 func (passThroughMech) Unwrap(f wire.Frame) (wire.Frame, error)           { return f, nil }
-func (passThroughMech) Done() bool                                         { return true }
-func (passThroughMech) PeerMetadata() wire.Metadata                        { return nil }
-func (passThroughMech) Name() string                                        { return "NULL" }
+func (passThroughMech) Done() bool                                        { return true }
+func (passThroughMech) PeerMetadata() wire.Metadata                       { return nil }
+func (passThroughMech) Name() string                                      { return "NULL" }
 
 // newPipeConn builds an unhandshaken *Conn around one end of a net.Pipe
 // for testing the non-handshake surface. The mech is a fresh null state

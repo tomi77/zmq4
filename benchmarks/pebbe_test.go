@@ -47,11 +47,13 @@ func (pebbeAdapter) PushPull(addr string) (Socket, Socket, func(), error) {
 		return nil, nil, nil, fmt.Errorf("new PULL: %w", err)
 	}
 	if err := push.Bind(addr); err != nil {
-		push.Close(); pull.Close()
+		push.Close()
+		pull.Close()
 		return nil, nil, nil, fmt.Errorf("push bind: %w", err)
 	}
 	if err := pull.Connect(addr); err != nil {
-		push.Close(); pull.Close()
+		push.Close()
+		pull.Close()
 		return nil, nil, nil, fmt.Errorf("pull connect: %w", err)
 	}
 	sender := &pebbeSocket{
@@ -82,11 +84,13 @@ func (pebbeAdapter) ReqRep(addr string) (Socket, Socket, func(), error) {
 		return nil, nil, nil, fmt.Errorf("new REP: %w", err)
 	}
 	if err := rep.Bind(addr); err != nil {
-		req.Close(); rep.Close()
+		req.Close()
+		rep.Close()
 		return nil, nil, nil, fmt.Errorf("rep bind: %w", err)
 	}
 	if err := req.Connect(addr); err != nil {
-		req.Close(); rep.Close()
+		req.Close()
+		rep.Close()
 		return nil, nil, nil, fmt.Errorf("req connect: %w", err)
 	}
 	reqSock := &pebbeSocket{
@@ -117,15 +121,18 @@ func (pebbeAdapter) PubSub(addr string, topic []byte) (Socket, Socket, func(), e
 		return nil, nil, nil, fmt.Errorf("new SUB: %w", err)
 	}
 	if err := pub.Bind(addr); err != nil {
-		pub.Close(); sub.Close()
+		pub.Close()
+		sub.Close()
 		return nil, nil, nil, fmt.Errorf("pub bind: %w", err)
 	}
 	if err := sub.Connect(addr); err != nil {
-		pub.Close(); sub.Close()
+		pub.Close()
+		sub.Close()
 		return nil, nil, nil, fmt.Errorf("sub connect: %w", err)
 	}
 	if err := sub.SetSubscribe(string(topic)); err != nil {
-		pub.Close(); sub.Close()
+		pub.Close()
+		sub.Close()
 		return nil, nil, nil, fmt.Errorf("subscribe: %w", err)
 	}
 	// SetRcvtimeo caps how long RecvBytes can block, so closeSub can safely
@@ -133,7 +140,8 @@ func (pebbeAdapter) PubSub(addr string, topic []byte) (Socket, Socket, func(), e
 	// Without this, calling Close while a goroutine is inside RecvBytes
 	// triggers a libzmq internal assertion (signaler.cpp:368).
 	if err := sub.SetRcvtimeo(10 * time.Millisecond); err != nil {
-		pub.Close(); sub.Close()
+		pub.Close()
+		sub.Close()
 		return nil, nil, nil, fmt.Errorf("set rcvtimeo: %w", err)
 	}
 
@@ -212,11 +220,13 @@ func (pebbeAdapter) Pair(addr string) (Socket, Socket, func(), error) {
 		return nil, nil, nil, fmt.Errorf("new PAIR c: %w", err)
 	}
 	if err := a.Bind(addr); err != nil {
-		a.Close(); c.Close()
+		a.Close()
+		c.Close()
 		return nil, nil, nil, fmt.Errorf("pair bind: %w", err)
 	}
 	if err := c.Connect(addr); err != nil {
-		a.Close(); c.Close()
+		a.Close()
+		c.Close()
 		return nil, nil, nil, fmt.Errorf("pair connect: %w", err)
 	}
 	wrap := func(s *pebbe.Socket) *pebbeSocket {

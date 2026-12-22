@@ -17,13 +17,13 @@ type pubPipe struct {
 	conn  *conn.Conn
 	outCh chan Message
 
-	mu      sync.Mutex              // serialises addSub / removeSub writes only
+	mu      sync.Mutex               // serialises addSub / removeSub writes only
 	subsPtr atomic.Pointer[[][]byte] // copy-on-write; matches() reads are lock-free
 
-	wg        sync.WaitGroup
+	wg         sync.WaitGroup
 	done       chan struct{} // closed by subReader; stops writer
 	writerDone chan struct{}
-	subNotify chan<- Message // non-nil for XPUB: subscription frames go here
+	subNotify  chan<- Message // non-nil for XPUB: subscription frames go here
 }
 
 func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
@@ -180,7 +180,7 @@ func (pp *pubPipe) removeSub(prefix []byte) {
 
 // pubPipeSet is a goroutine-safe set of pubPipe pointers.
 type pubPipeSet struct {
-	mu       sync.Mutex              // serialises add / remove writes only
+	mu       sync.Mutex                 // serialises add / remove writes only
 	pipesPtr atomic.Pointer[[]*pubPipe] // copy-on-write; all() reads are lock-free
 }
 
