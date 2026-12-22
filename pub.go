@@ -24,6 +24,9 @@ type pubPipe struct {
 	done       chan struct{} // closed by subReader; stops writer
 	writerDone chan struct{}
 	subNotify  chan<- Message // non-nil for XPUB: subscription frames go here
+
+	// onDisconnect is called when the connection ends.
+	onDisconnect func(addr string)
 }
 
 func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
@@ -43,6 +46,9 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 	defer pp.wg.Done()
 	defer func() {
 		ps.remove(pp)
+		if pp.onDisconnect != nil {
+			pp.onDisconnect(pp.conn.RemoteAddr().String())
+		}
 		pp.conn.Close()
 		close(pp.done)
 	}()
@@ -236,25 +242,38 @@ func NewPUB(opts ...Option) *PUB {
 	s.base.postHandshake = func(c *conn.Conn) error {
 		signalInprocNoPipe(c)
 		pp := newPubPipe(c, nil, s.base.cfg.sndHWM)
+		pp.onDisconnect = s.base.publisherPeerLeft
 		pp.wg.Add(2)
 		s.pubPipes.add(pp)
 		go pp.subReader(s.pubPipes)
 		go pp.writer(s.base.closeCh, s.base.abortCh)
 		return nil
 	}
-	s.base.closeFn = func() {
-		pipes := s.pubPipes.all()
-		for _, pp := range pipes {
-			s.base.awaitWriter(pp.writerDone)
-		}
-		for _, pp := range pipes {
-			pp.conn.Close()
-		}
-		for _, pp := range pipes {
-			pp.wg.Wait()
-		}
-	}
+	s.base.closeFn = func() { s.base.closePublisherPipes(s.pubPipes) }
 	return s
+}
+
+// publisherPeerLeft reports a subscriber that left while the socket is open.
+func (sb *socketBase) publisherPeerLeft(addr string) {
+	select {
+	case <-sb.closeCh:
+	default:
+		sb.emitDisconnected(addr)
+	}
+}
+
+func (sb *socketBase) closePublisherPipes(ps *pubPipeSet) {
+	pipes := ps.all()
+	for _, pp := range pipes {
+		sb.awaitWriter(pp.writerDone)
+	}
+	for _, pp := range pipes {
+		sb.emit(SocketEvent{Type: EventClosed, Endpoint: pp.conn.RemoteAddr().String()})
+		pp.conn.Close()
+	}
+	for _, pp := range pipes {
+		pp.wg.Wait()
+	}
 }
 
 // Bind opens a listener on endpoint. Non-blocking after listener is open.

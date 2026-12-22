@@ -625,6 +625,23 @@ CI cadence: nightly + on demand. Not gating every push.
    detect the error on the next read and remove the pipe. This is acceptable
    for F5b.
 
+### Amendment: subscriptions go through the send queue
+
+`Subscribe`, `Unsubscribe` and `XSUB.Send` queue their frame on each pipe instead
+of writing to the connection; this replaces the `WriteFrame` calls above. A new
+peer's replay is written by its writer before the queue. Subscription frames are
+never dropped, whatever the overflow policy. `XSUB.Send` waits for queue space
+until its context is done. `PUB` and `XPUB` emit `EventDisconnected` and
+`EventClosed` like the other sockets.
+
+### Amendment: a pipe whose peer stops taking data
+
+On `EPIPE` or `ECONNRESET` the writer no longer closes the connection. The pipe
+becomes unsendable (not chosen for sending or routing, not `POLLOUT`) but stays
+readable until its reader has drained it and closes the connection. Until then a
+`PAIR` socket does not accept a new peer. This applies to every socket with a
+pipe, not only the ones described here.
+
 ## 10. References
 
 - [RFC 29/PUBSUB — Publish-Subscribe Pattern](https://rfc.zeromq.org/spec/29/)

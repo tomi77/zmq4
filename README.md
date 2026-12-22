@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/tomi77/zmq4/actions/workflows/ci.yml/badge.svg)](https://github.com/tomi77/zmq4/actions/workflows/ci.yml)
 
-Pure-Go [ZeroMQ](https://zeromq.org/) speaking [ZMTP 3.1](https://rfc.zeromq.org/spec/23/). No `cgo`. No `libzmq`.
+Pure-Go [ZeroMQ](https://zeromq.org/) speaking [ZMTP 3.1](https://rfc.zeromq.org/spec/37/). No `cgo`. No `libzmq`.
+
+Peers have to speak ZMTP 3.1: with `libzmq` that means 4.3.3 or newer.
 
 ## Installation
 

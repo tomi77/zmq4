@@ -9,6 +9,13 @@ import (
 
 // subState tracks active subscriptions with reference counts.
 type subState struct {
+	// sendMu keeps subscription changes in order on the way to the peers. It
+	// may be held while a peer's queue is full.
+	sendMu sync.Mutex
+
+	// mu guards subs, and makes a snapshot of them and the registration of a
+	// new pipe one step: every change reaches a pipe exactly once, either in
+	// its replay or through its queue.
 	mu   sync.Mutex
 	subs map[string]int // topic → ref count; "" = subscribe-all
 }
@@ -18,19 +25,17 @@ func newSubState() *subState {
 }
 
 // add increments the ref count for topic; returns true if this is the first reference.
+// ss.mu must be held.
 func (ss *subState) add(topic []byte) (isNew bool) {
 	key := string(topic)
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
 	ss.subs[key]++
 	return ss.subs[key] == 1
 }
 
 // remove decrements the ref count; returns true when count reaches zero.
+// ss.mu must be held.
 func (ss *subState) remove(topic []byte) (wasLast bool) {
 	key := string(topic)
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
 	if ss.subs[key] <= 1 {
 		delete(ss.subs, key)
 		return true
@@ -39,15 +44,57 @@ func (ss *subState) remove(topic []byte) (wasLast bool) {
 	return false
 }
 
-// all returns a snapshot of currently active subscription prefixes.
-func (ss *subState) all() [][]byte {
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-	result := make([][]byte, 0, len(ss.subs))
+// replay returns the subscription frames for the active prefixes. ss.mu must
+// be held.
+func (ss *subState) replay() []Message {
+	result := make([]Message, 0, len(ss.subs))
 	for k := range ss.subs {
-		result = append(result, []byte(k))
+		result = append(result, Message{subFrame(opSubscribe, []byte(k)).Body})
 	}
 	return result
+}
+
+// addSubscriber registers the pipe of a new publisher peer, which is first
+// sent the current subscriptions.
+func (sb *socketBase) addSubscriber(c *conn.Conn, ss *subState) error {
+	// Subscriptions are never dropped, whatever the overflow policy says.
+	p := newPipe(c, peerIdentity(c.PeerMetadata()), sb.cfg.sndHWM, sb.cfg.rcvHWM, Block)
+	sb.adopt(p)
+	linkOrStorePipe(c, p)
+
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	p.preamble = ss.replay()
+	sb.pipes.add(p)
+	p.start(sb.pipes, sb.closeCh)
+	return nil
+}
+
+// changeSubscription applies change to the subscription list and, if it says
+// so, queues the matching frame for every peer. It waits for queue space.
+func (sb *socketBase) changeSubscription(ss *subState, op byte, topic string, change func([]byte) bool) error {
+	select {
+	case <-sb.closeCh:
+		return ErrClosed
+	default:
+	}
+	ss.sendMu.Lock()
+	defer ss.sendMu.Unlock()
+
+	ss.mu.Lock()
+	var pipes []*pipe
+	if change([]byte(topic)) {
+		pipes = sb.pipes.all()
+	}
+	ss.mu.Unlock()
+
+	pm := pipeMsg{body: Message{subFrame(op, []byte(topic)).Body}}
+	for _, p := range pipes {
+		if p.send(pm, sb.closeCh, nil) == sendRefused {
+			return ErrClosed
+		}
+	}
+	return nil
 }
 
 // SUB is a subscribe socket. It fair-queues messages from connected PUB/XPUB
@@ -67,21 +114,10 @@ func NewSUB(opts ...Option) *SUB {
 	return s
 }
 
-// onNewConn replays the current subscription list to the new peer, then
-// registers the pipe for fair-queue receive.
+// onNewConn registers the pipe for fair-queue receive and replays the current
+// subscription list to the new peer.
 func (s *SUB) onNewConn(c *conn.Conn) error {
-	for _, sub := range s.state.all() {
-		if err := c.WriteFrame(subFrame(0x01, sub)); err != nil {
-			return err
-		}
-	}
-	identity := peerIdentity(c.PeerMetadata())
-	p := newPipe(c, identity, s.base.cfg.sndHWM, s.base.cfg.rcvHWM, s.base.cfg.sndOverflow)
-	s.base.adopt(p)
-	linkOrStorePipe(c, p)
-	s.base.pipes.add(p)
-	p.start(s.base.pipes, s.base.closeCh)
-	return nil
+	return s.base.addSubscriber(c, s.state)
 }
 
 func (s *SUB) Bind(ctx context.Context, endpoint string) error {
@@ -93,40 +129,16 @@ func (s *SUB) Connect(ctx context.Context, endpoint string) error {
 }
 
 // Subscribe adds topic to the subscription list (ref-counted). On the first
-// reference, sends a subscription frame to all connected peers.
-// topic == "" subscribes to all messages.
+// reference, queues a subscription frame for every connected peer, waiting if a
+// queue is full. topic == "" subscribes to all messages.
 func (s *SUB) Subscribe(topic string) error {
-	select {
-	case <-s.base.closeCh:
-		return ErrClosed
-	default:
-	}
-	if !s.state.add([]byte(topic)) {
-		return nil
-	}
-	f := subFrame(0x01, []byte(topic))
-	for _, p := range s.base.pipes.all() {
-		p.conn.WriteFrame(f) //nolint:errcheck
-	}
-	return nil
+	return s.base.changeSubscription(s.state, opSubscribe, topic, s.state.add)
 }
 
-// Unsubscribe decrements the ref count for topic. When zero, sends an
-// unsubscription frame to all connected peers.
+// Unsubscribe decrements the ref count for topic. When zero, queues an
+// unsubscription frame for every connected peer.
 func (s *SUB) Unsubscribe(topic string) error {
-	select {
-	case <-s.base.closeCh:
-		return ErrClosed
-	default:
-	}
-	if !s.state.remove([]byte(topic)) {
-		return nil
-	}
-	f := subFrame(0x00, []byte(topic))
-	for _, p := range s.base.pipes.all() {
-		p.conn.WriteFrame(f) //nolint:errcheck
-	}
-	return nil
+	return s.base.changeSubscription(s.state, opCancel, topic, s.state.remove)
 }
 
 // Recv fair-queues messages from all connected peers.

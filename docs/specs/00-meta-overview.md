@@ -45,7 +45,7 @@ ZeroMQ core protocol stack, suitable for production use.
   `XPUB`, `XSUB`, `PUSH`, `PULL`, `PAIR`.
 - **ZAP** (RFC 27) authentication protocol.
 - **Operational features**: high-water marks, monitoring events, polling.
-- **Wire-level interoperability** with `libzmq` ≥ 4.2 (verified in CI).
+- **Wire-level interoperability** with `libzmq` ≥ 4.3.3, the first release that speaks ZMTP 3.1 (CI tests the version shipped with Ubuntu 24.04).
 
 ### Out of scope (for now)
 

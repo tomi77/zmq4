@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/tomi77/zmq4/internal/conn"
-	"github.com/tomi77/zmq4/internal/wire"
 )
 
 // XSUB is an extended subscribe socket. It behaves like SUB for receiving
@@ -26,18 +25,7 @@ func NewXSUB(opts ...Option) *XSUB {
 }
 
 func (s *XSUB) onNewConn(c *conn.Conn) error {
-	for _, sub := range s.state.all() {
-		if err := c.WriteFrame(subFrame(0x01, sub)); err != nil {
-			return err
-		}
-	}
-	identity := peerIdentity(c.PeerMetadata())
-	p := newPipe(c, identity, s.base.cfg.sndHWM, s.base.cfg.rcvHWM, s.base.cfg.sndOverflow)
-	s.base.adopt(p)
-	linkOrStorePipe(c, p)
-	s.base.pipes.add(p)
-	p.start(s.base.pipes, s.base.closeCh)
-	return nil
+	return s.base.addSubscriber(c, s.state)
 }
 
 func (s *XSUB) Bind(ctx context.Context, endpoint string) error {
@@ -48,43 +36,22 @@ func (s *XSUB) Connect(ctx context.Context, endpoint string) error {
 	return s.base.connect(ctx, endpoint, "XSUB")
 }
 
-// Subscribe adds topic and sends a subscribe frame upstream (ref-counted).
+// Subscribe adds topic and queues a subscribe frame for upstream (ref-counted).
 func (s *XSUB) Subscribe(topic string) error {
-	select {
-	case <-s.base.closeCh:
-		return ErrClosed
-	default:
-	}
-	if !s.state.add([]byte(topic)) {
-		return nil
-	}
-	f := subFrame(0x01, []byte(topic))
-	for _, p := range s.base.pipes.all() {
-		p.conn.WriteFrame(f) //nolint:errcheck
-	}
-	return nil
+	return s.base.changeSubscription(s.state, opSubscribe, topic, s.state.add)
 }
 
-// Unsubscribe decrements ref count and sends an unsubscribe frame upstream when zero.
+// Unsubscribe decrements ref count and queues an unsubscribe frame when zero.
 func (s *XSUB) Unsubscribe(topic string) error {
-	select {
-	case <-s.base.closeCh:
-		return ErrClosed
-	default:
-	}
-	if !s.state.remove([]byte(topic)) {
-		return nil
-	}
-	f := subFrame(0x00, []byte(topic))
-	for _, p := range s.base.pipes.all() {
-		p.conn.WriteFrame(f) //nolint:errcheck
-	}
-	return nil
+	return s.base.changeSubscription(s.state, opCancel, topic, s.state.remove)
 }
 
 // Send forwards a raw subscription frame upstream to all connected peers.
 // msg[0][0] must be 0x01 (subscribe) or 0x00 (unsubscribe). Used for proxy
 // forwarding of frames received from XPUB.Recv.
+//
+// Send waits while a peer's queue is full. If ctx ends first it returns
+// ctx.Err(); peers that had room have the frame queued nonetheless.
 func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	select {
 	case <-s.base.closeCh:
@@ -95,11 +62,17 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 		return nil
 	}
 	body := append([]byte(nil), msg[0]...) // copy caller's frame
-	f := wire.Frame{Kind: wire.FrameMessage, Body: body}
+	pm := pipeMsg{body: Message{body}}
+	var err error
 	for _, p := range s.base.pipes.all() {
-		p.conn.WriteFrame(f) //nolint:errcheck
+		switch p.send(pm, s.base.closeCh, ctx.Done()) {
+		case sendRefused:
+			return ErrClosed
+		case sendCancelled:
+			err = ctx.Err()
+		}
 	}
-	return nil
+	return err
 }
 
 // Recv fair-queues data messages from all connected peers.

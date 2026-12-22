@@ -2,8 +2,10 @@ package zmq4
 
 import (
 	"crypto/rand"
+	"errors"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/wire"
@@ -76,6 +78,15 @@ type pipe struct {
 	// writing out its queue. writerDone is closed when writeLoop returns.
 	abort      <-chan struct{}
 	writerDone chan struct{}
+
+	// preamble is written before anything queued in outCh. SUB and XSUB replay
+	// their subscriptions this way. Set before start; not used on the inproc
+	// path, which those sockets never take.
+	preamble []Message
+
+	// broken is closed by writeLoop when the peer stops taking data. The pipe is
+	// no longer sent to, while readLoop goes on reading what the peer had sent.
+	broken chan struct{}
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -89,6 +100,7 @@ func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow Overflo
 		outReady:  make(chan struct{}, 1),
 		linkReady: make(chan struct{}),
 		done:      make(chan struct{}),
+		broken:    make(chan struct{}),
 
 		writerDone: make(chan struct{}),
 	}
@@ -270,11 +282,18 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 	}
 
 	// Non-inproc: conn-based write path with opportunistic drain.
+	for _, m := range p.preamble {
+		if err := sendFrames(p.conn, nil, m); err != nil {
+			p.writeFailed(err)
+			return
+		}
+	}
+	p.preamble = nil
 	for {
 		select {
 		case pm := <-p.outCh:
 			if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-				p.conn.Close()
+				p.writeFailed(err)
 				return
 			}
 			// Opportunistic drain: process any messages already waiting in
@@ -284,7 +303,7 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 				select {
 				case pm = <-p.outCh:
 					if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-						p.conn.Close()
+						p.writeFailed(err)
 						return
 					}
 				default:
@@ -302,6 +321,26 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 			p.flush()
 			return
 		}
+	}
+}
+
+// writeFailed stops the use of the pipe for sending. If the peer is gone, what
+// it had sent is still waiting to be read, so the connection is left for
+// readLoop to drain and close. Any other error closes it here.
+func (p *pipe) writeFailed(err error) {
+	if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+		p.conn.Close()
+		return
+	}
+	close(p.broken)
+}
+
+func (p *pipe) isBroken() bool {
+	select {
+	case <-p.broken:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -460,6 +499,8 @@ func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
 	select {
 	case <-p.done:
 		return sendPeerGone
+	case <-p.broken:
+		return sendPeerGone
 	default:
 	}
 	switch p.overflow {
@@ -489,6 +530,8 @@ func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
 		case <-closeCh:
 			return sendRefused
 		case <-p.done:
+			return sendPeerGone
+		case <-p.broken:
 			return sendPeerGone
 		case <-cancel:
 			return sendCancelled
@@ -616,19 +659,25 @@ func (ps *pipeSet) removeLocked(p *pipe) (found bool) {
 func (ps *pipeSet) next() *pipe {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	if len(ps.pipes) == 0 {
-		return nil
+	for range ps.pipes {
+		p := ps.pipes[ps.robin%len(ps.pipes)]
+		ps.robin++
+		if !p.isBroken() {
+			return p
+		}
 	}
-	p := ps.pipes[ps.robin%len(ps.pipes)]
-	ps.robin++
-	return p
+	return nil
 }
 
-// byIdentity returns the pipe with the given identity; nil if not found.
+// byIdentity returns the pipe with the given identity; nil if there is none to
+// send to.
 func (ps *pipeSet) byIdentity(id []byte) *pipe {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	return ps.byID[string(id)]
+	if p := ps.byID[string(id)]; p != nil && !p.isBroken() {
+		return p
+	}
+	return nil
 }
 
 // all returns a snapshot of all current pipes.

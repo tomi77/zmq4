@@ -273,11 +273,6 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
 	identity := peerIdentity(meta)
 	p := newPipe(c, identity, sb.cfg.sndHWM, sb.cfg.rcvHWM, sb.cfg.sndOverflow)
 	sb.adopt(p)
-	if sb.cfg.monitorCh != nil {
-		p.onDisconnect = func(addr string) {
-			sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr})
-		}
-	}
 	linkOrStorePipe(c, p)
 	sb.pipes.add(p)
 	p.start(sb.pipes, sb.closeCh)
@@ -288,6 +283,13 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
 func (sb *socketBase) adopt(p *pipe) {
 	p.socketCloseCh = sb.closeCh
 	p.abort = sb.abortCh
+	if sb.cfg.monitorCh != nil {
+		p.onDisconnect = sb.emitDisconnected
+	}
+}
+
+func (sb *socketBase) emitDisconnected(addr string) {
+	sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr})
 }
 
 func (sb *socketBase) abort() {
