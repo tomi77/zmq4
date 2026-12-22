@@ -1,6 +1,7 @@
 package zmq4
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -25,6 +26,9 @@ const (
 )
 
 const defaultHandshakeTimeout = 5 * time.Second
+
+// errNoAuthCallback rejects the clients of a server given no way to accept them.
+var errNoAuthCallback = errors.New("zmq4: server has no authentication callback")
 
 // socketConfig holds per-socket configuration built from Option functions.
 type socketConfig struct {
@@ -151,7 +155,11 @@ func WithPLAIN(username, password string) Option {
 }
 
 // WithPLAINServer configures PLAIN server-side authentication (Bind side).
+// With a nil auth every client is rejected, unless [WithZAPDomain] decides.
 func WithPLAINServer(auth plain.Authenticator) Option {
+	if auth == nil {
+		auth = func(_, _ []byte) error { return errNoAuthCallback }
+	}
 	return func(cfg *socketConfig) {
 		cfg.serverMechFactory = func(socketType string) (security.Mechanism, error) {
 			return plain.NewServer(auth, toWireMetadata(cfg.localMeta(socketType))), nil
@@ -176,8 +184,12 @@ func WithCURVE(opts curve.ClientOptions) Option {
 	}
 }
 
-// WithCURVEServer configures CURVE server-side keys (Bind side).
+// WithCURVEServer configures CURVE server-side keys (Bind side). Without an
+// Authorizer every client is rejected, unless [WithZAPDomain] decides.
 func WithCURVEServer(opts curve.ServerOptions) Option {
+	if opts.Authorizer == nil {
+		opts.Authorizer = func(curve.PublicKey, wire.Metadata) error { return errNoAuthCallback }
+	}
 	return func(cfg *socketConfig) {
 		cfg.serverMechFactory = func(socketType string) (security.Mechanism, error) {
 			o := opts
@@ -296,6 +308,7 @@ func WithRcvHWM(n int) Option {
 }
 
 // WithSndHWMPolicy overrides the default overflow policy for this socket type.
+// PUB and XPUB always drop, and REQ always waits.
 func WithSndHWMPolicy(p OverflowPolicy) Option {
 	return func(cfg *socketConfig) { cfg.sndOverflow = p }
 }

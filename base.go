@@ -119,6 +119,12 @@ type socketBase struct {
 	// Used by PUB/XPUB (pubPipe creation) and SUB/XSUB (subscription replay).
 	postHandshake func(c *conn.Conn, ep *endpoint) (link, error)
 
+	// For Poller, on sockets whose traffic bypasses pipes: publishers are always
+	// writable, and XPUB reads from inbox, signalling inboxReady.
+	neverBlocks bool
+	inbox       chan Message
+	inboxReady  chan struct{}
+
 	// retain says that the send queue of an outgoing connection outlives it.
 	retain bool
 

@@ -24,6 +24,9 @@ func NewXPUB(opts ...Option) *XPUB {
 		subCh:    make(chan Message, xpubSubChCap),
 	}
 	s.base.retain = true
+	s.base.neverBlocks = true
+	s.base.inbox = s.subCh
+	s.base.inboxReady = make(chan struct{}, 1)
 	s.base.postHandshake = func(c *conn.Conn, ep *endpoint) (link, error) {
 		return s.base.addPublisherPeer(c, ep, s.pubPipes, s.subCh)
 	}

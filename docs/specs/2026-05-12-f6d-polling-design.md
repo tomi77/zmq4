@@ -26,6 +26,8 @@ call `Poll(timeout)` to block until one or more sockets are ready.
   `pubPipeSet` (not `socketBase.pipes`) for outbound messages; polling that
   set requires separate work. POLLIN on PUB always returns no events
   (correct — PUB is send-only).
+  *Lifted on 2026-12-22: PUB/XPUB are always POLLOUT-ready, since their `Send`
+  never blocks, and XPUB is POLLIN-ready while subscriptions wait.*
 - POLLOUT behaviour is undefined for sockets with `sndHWM == 0` (unbuffered
   `outCh`, `cap == 0`). The Phase 1 check `len(outCh) < cap(outCh)` reduces
   to `0 < 0 = false`; Phase 2 wait on `outReady` blocks indefinitely. Users

@@ -23,7 +23,8 @@ type pubPipe struct {
 	wg         sync.WaitGroup
 	done       chan struct{} // closed by subReader; stops writer
 	writerDone chan struct{}
-	subNotify  chan<- Message // non-nil for XPUB: subscription frames go here
+	subNotify  chan<- Message  // non-nil for XPUB: subscription frames go here
+	subReady   chan<- struct{} // signalled after a send to subNotify
 
 	// onDisconnect is called when the connection ends.
 	onDisconnect func(addr string)
@@ -91,6 +92,10 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 			// XPUB reports both wire forms as a message frame.
 			select {
 			case pp.subNotify <- Message{subFrame(op, prefix).Body}:
+				select {
+				case pp.subReady <- struct{}{}:
+				default:
+				}
 			default:
 			}
 		}
@@ -241,6 +246,7 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 	pp := newPubPipe(c, subNotify, sb.cfg.sndHWM)
 	pp.onDisconnect = sb.publisherPeerLeft
 	pp.closeCh = sb.closeCh
+	pp.subReady = sb.inboxReady
 	if ep != nil {
 		pp.ep = ep
 		pp.retain = sb.retains(c)
@@ -296,6 +302,7 @@ func NewPUB(opts ...Option) *PUB {
 		pubPipes: newPubPipeSet(),
 	}
 	s.base.retain = true
+	s.base.neverBlocks = true
 	s.base.postHandshake = func(c *conn.Conn, ep *endpoint) (link, error) {
 		return s.base.addPublisherPeer(c, ep, s.pubPipes, nil)
 	}
