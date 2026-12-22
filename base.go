@@ -336,6 +336,11 @@ func (sb *socketBase) close() {
 // uses a plain select to avoid reflect.Select overhead and slice allocation.
 func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 	for {
+		// Every wait below also watches added, so a peer that connects while we
+		// are blocked is picked up. It is read before the pipes are looked at:
+		// an add() in between closes the channel we hold, so none is missed.
+		added := sb.pipes.currentAdded()
+
 		// Fast path: exactly one connected pipe — direct channel receive,
 		// no reflect.Select and no snapshot allocation.
 		if p := sb.pipes.singlePipe(); p != nil {
@@ -344,6 +349,8 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				return nil, nil, ctx.Err()
 			case <-sb.closeCh:
 				return nil, nil, ErrClosed
+			case <-added:
+				continue
 			case msg, ok := <-p.inCh:
 				if ok {
 					return msg, p, nil
@@ -356,7 +363,7 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 			}
 		}
 
-		// Two-pipe fast path: static 4-case select, no reflect.Select and no
+		// Two-pipe fast path: static 5-case select, no reflect.Select and no
 		// snapshot allocation.
 		if p1, p2 := sb.pipes.twoPipes(); p1 != nil {
 			select {
@@ -364,6 +371,8 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				return nil, nil, ctx.Err()
 			case <-sb.closeCh:
 				return nil, nil, ErrClosed
+			case <-added:
+				continue
 			case msg, ok := <-p1.inCh:
 				if ok {
 					return msg, p1, nil
@@ -380,7 +389,6 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 		}
 
 		// General path: 0 or ≥3 pipes.
-		added := sb.pipes.currentAdded()
 		pipes := sb.pipes.all()
 		if len(pipes) == 0 {
 			select {
@@ -392,9 +400,12 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 			}
 			continue
 		}
-		msg, p, err := recvFromPipes(ctx, pipes, sb.closeCh)
+		msg, p, err := recvFromPipes(ctx, pipes, sb.closeCh, added)
 		if err != nil {
 			return nil, nil, err
+		}
+		if p == nil {
+			continue // a peer joined; take a new snapshot
 		}
 		if msg == nil {
 			// Dead pipe — proactively remove in case readLoop's ps.remove
@@ -407,14 +418,16 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 }
 
 // recvFromPipes fair-queues across a snapshot of pipes using reflect.Select.
-func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh <-chan struct{}) (Message, *pipe, error) {
-	cases := make([]reflect.SelectCase, 2+len(pipes))
+// It returns a nil pipe and no error when added is closed.
+func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh, added <-chan struct{}) (Message, *pipe, error) {
+	cases := make([]reflect.SelectCase, 3+len(pipes))
 	// ctx.Done() returns nil for context.Background(); a nil channel in
 	// reflect.Select blocks forever, which is the correct behavior.
 	cases[0] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())}
 	cases[1] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(closeCh)}
+	cases[2] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(added)}
 	for i, p := range pipes {
-		cases[2+i] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(p.inCh)}
+		cases[3+i] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(p.inCh)}
 	}
 	chosen, recv, ok := reflect.Select(cases)
 	switch chosen {
@@ -422,8 +435,10 @@ func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh <-chan struct{}) 
 		return nil, nil, ctx.Err()
 	case 1:
 		return nil, nil, ErrClosed
+	case 2:
+		return nil, nil, nil
 	default:
-		p := pipes[chosen-2]
+		p := pipes[chosen-3]
 		if !ok {
 			return nil, p, nil // dead pipe — caller retries
 		}

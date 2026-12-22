@@ -243,6 +243,12 @@ list to include the new pipe's `inReady`/`outReady`. This applies to **any**
 socket (POLLIN or POLLOUT) with zero current pipes — both need to wake up when
 a peer arrives. This mirrors the pattern already used in `socketBase.recvAny`.
 
+**Amendment (2026-12-22):** watching `currentAdded()` only with zero pipes
+missed peers that joined while others were connected. Each iteration now adds
+the `currentAdded()` case for every entry, reading it before `all()`, and runs
+Phase 1 after building the cases and before `reflect.Select`, because a new
+idle pipe never signals `outReady`.
+
 **`closeCh` count:** one `reflect.SelectCase` per registered socket entry, each
 using that socket's own `sb.closeCh`. If any one socket closes, `ErrClosed` is
 returned immediately.

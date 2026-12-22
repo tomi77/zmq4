@@ -603,6 +603,12 @@ present in the select; this is valid Go — the select blocks until one
 of those fires, which is the correct behaviour (no pipes = block until
 cancelled or closed).
 
+**Amendment (2026-12-22):** the behaviour above was a bug. A blocked `Recv`
+never saw a peer that connected after it started waiting, so it could hang
+while that peer's messages were queued. Every wait in `recvAny` now also has a
+`pipeSet.currentAdded()` arm, read before the snapshot, and takes a new
+snapshot when it fires.
+
 ### 5.4 ROUTER state machine
 
 No state machine. Send and Recv are independent.
