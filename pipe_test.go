@@ -107,7 +107,7 @@ func TestPipeSendBlock(t *testing.T) {
 
 	sent := make(chan sendResult, 1)
 	go func() {
-		sent <- p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh)
+		sent <- p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh, nil)
 	}()
 
 	select {
@@ -136,7 +136,7 @@ func TestPipeSendDrop(t *testing.T) {
 	p := newPipe(nil, nil, 1, 1000, Drop)
 	p.outCh <- pipeMsg{body: Message{[]byte("first")}} // fill the queue
 
-	r := p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh)
+	r := p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh, nil)
 	if r != sendRefused {
 		t.Fatalf("send with Drop policy on full queue = %d, want sendRefused", r)
 	}
@@ -152,7 +152,7 @@ func TestPipeSendClosedSocket(t *testing.T) {
 	p := newPipe(nil, nil, 1, 1000, Block)
 	p.outCh <- pipeMsg{body: Message{[]byte("fill")}} // fill so Block would normally block
 
-	r := p.send(pipeMsg{body: Message{[]byte("msg")}}, closeCh)
+	r := p.send(pipeMsg{body: Message{[]byte("msg")}}, closeCh, nil)
 	if r != sendRefused {
 		t.Fatalf("send to closed socket = %d, want sendRefused", r)
 	}

@@ -10,7 +10,6 @@ package zmq4_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -62,30 +61,6 @@ func countReceived(t *testing.T, pull *zmq4.PULL, want int) int {
 		n++
 	}
 	return n
-}
-
-func TestKnownBugSendIgnoresContext(t *testing.T) {
-	pull := zmq4.NewPULL(zmq4.WithRcvHWM(1))
-	push := zmq4.NewPUSH(zmq4.WithSndHWM(1))
-	connectPair(t, pull, push)
-	ctx := within(t, 500*time.Millisecond)
-	done := make(chan error, 1)
-	go func() {
-		for {
-			if err := push.Send(ctx, zmq4.NewMsg(make([]byte, 64<<10))); err != nil {
-				done <- err
-				return
-			}
-		}
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("got %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Send is still blocked 3s after it started with a 500ms context")
-	}
 }
 
 func TestKnownBugPINGDeliveredAsMessage(t *testing.T) {

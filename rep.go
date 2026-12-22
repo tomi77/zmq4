@@ -60,24 +60,35 @@ func (s *REP) Recv(ctx context.Context) (Message, error) {
 }
 
 // Send prepends the stored routing envelope and sends the reply on the original pipe.
-// Returns ErrState if not in "recv" state (i.e. must Recv before sending).
+// Returns ErrState if not in "recv" state (i.e. must Recv before sending). If
+// ctx is done while the peer's queue is full, the reply stays owed and Send may
+// be called again.
 func (s *REP) Send(ctx context.Context, msg Message) error {
 	s.mu.Lock()
-	if !s.recv {
+	// envPipe is nil while a Recv or another Send is in progress.
+	if !s.recv || s.envPipe == nil {
 		s.mu.Unlock()
 		return fmt.Errorf("%w: REP must Recv before sending", ErrState)
 	}
 	p := s.envPipe
 	env := s.envelope
-	s.recv = false
-	s.envPipe = nil
-	s.envelope = nil
+	s.envPipe = nil // claim the reply
 	s.mu.Unlock()
 
 	// Send envelope frames (incl. empty delimiter) followed by payload without
 	// allocating a combined Message slice.
 	// A reply to a peer that has left is dropped.
-	if p.send(pipeMsg{prefix: env, body: msg}, s.base.closeCh) == sendRefused {
+	res := p.send(pipeMsg{prefix: env, body: msg}, s.base.closeCh, ctx.Done())
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if res == sendCancelled {
+		s.envPipe = p
+		return ctx.Err()
+	}
+	s.recv = false
+	s.envelope = nil
+	if res == sendRefused {
 		return ErrClosed
 	}
 	return nil

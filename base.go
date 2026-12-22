@@ -495,11 +495,13 @@ func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pi
 		if before != nil {
 			before(p)
 		}
-		switch p.send(pm, sb.closeCh) {
+		switch p.send(pm, sb.closeCh, ctx.Done()) {
 		case sendQueued:
 			return p, nil
 		case sendRefused:
 			return nil, ErrClosed
+		case sendCancelled:
+			return nil, ctx.Err()
 		}
 	}
 }
