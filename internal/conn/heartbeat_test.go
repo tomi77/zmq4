@@ -22,7 +22,7 @@ func commandFrame(t *testing.T, name string, data string) wire.Frame {
 
 // nullPair returns a handshaken NULL connection over TCP and the raw net.Conn
 // of its peer.
-func nullPair(t *testing.T) (*Conn, net.Conn) {
+func nullPair(t *testing.T, opts ...Option) (*Conn, net.Conn) {
 	t.Helper()
 	a, b := tcpPipePair(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -32,7 +32,7 @@ func nullPair(t *testing.T) (*Conn, net.Conn) {
 	}
 	done := make(chan *Conn, 1)
 	go func() {
-		c, err := ServerHandshake(ctx, b, null.New(meta("PULL")))
+		c, err := ServerHandshake(ctx, b, null.New(meta("PULL")), opts...)
 		if err != nil {
 			t.Error(err)
 		}
