@@ -565,6 +565,11 @@ descriptor leaked). A `Send` waiting on that pipe's full queue is released:
 PUSH, DEALER, PAIR and REQ pick another peer, ROUTER returns `ErrNoRoute`, and
 REP drops the reply.
 
+**Amendment (2026-12-22), queued messages:** a departed pipe that still has
+messages in `inCh` stays readable (`pipeSet.retire`) until `recvAny` has drained
+it; it is no longer sent to or routed to. `WithLinger` (default 0) makes `Close`
+wait for the writers to empty `outCh`, all against one deadline.
+
 **Envelope management in REQ:**
 - `Send`: prepends one empty frame (`wire.Frame{Kind: FrameMessage, More: true, Body: nil}`) before the first payload frame.
 - `Recv`: reads frames until the first empty delimiter, then collects

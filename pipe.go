@@ -71,6 +71,11 @@ type pipe struct {
 	// done is closed by readLoop when the connection ends while the socket stays
 	// open. It stops writeLoop and releases senders waiting for queue space.
 	done chan struct{}
+
+	// abort is the owning socket's abortCh: once closed, a closing socket stops
+	// writing out its queue. writerDone is closed when writeLoop returns.
+	abort      <-chan struct{}
+	writerDone chan struct{}
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -84,6 +89,8 @@ func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow Overflo
 		outReady:  make(chan struct{}, 1),
 		linkReady: make(chan struct{}),
 		done:      make(chan struct{}),
+
+		writerDone: make(chan struct{}),
 	}
 }
 
@@ -139,24 +146,16 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	// and linkReady are ready simultaneously (inproc paired just as socket
 	// closes), prefer linkReady so that the pipe stays in pipeSet for close()
 	// to snapshot — ps.remove here would strip EventClosed from the monitor.
-	var inproc bool
-	select {
-	case <-p.linkReady:
-		inproc = p.inprocLink != nil
-	case <-closeCh:
-		select {
-		case <-p.linkReady:
-			inproc = p.inprocLink != nil
-		default:
-			// Genuinely not linked yet; socket closed before link established.
-			ps.remove(p)
-			p.closeInCh()
-			if p.conn != nil {
-				p.conn.Close()
-			}
-			return
+	if !p.awaitLink(closeCh) {
+		// Socket closed before the link was established.
+		ps.remove(p)
+		p.closeInCh()
+		if p.conn != nil {
+			p.conn.Close()
 		}
+		return
 	}
+	inproc := p.inprocLink != nil
 
 	// selfClose is set when we exit via closeCh (intentional socket close).
 	// For inproc pipes on the closeCh path we skip ps.remove so that close()
@@ -167,7 +166,7 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		if selfClose {
 			return // socket.close() owns the cleanup
 		}
-		ps.remove(p)
+		ps.retire(p)
 		if p.onDisconnect != nil {
 			// Peer disconnected (inproc or conn-based): emit EventDisconnected
 			// unless our socket is also shutting down simultaneously.
@@ -180,7 +179,7 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 				}
 			}
 		}
-		// Release the connection and the writer. ps.remove comes first so that a
+		// Release the connection and the writer. ps.retire comes first so that a
 		// sender woken by done does not pick this pipe again.
 		if p.conn != nil {
 			p.conn.Close()
@@ -204,7 +203,13 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			}
 		case <-closeCh:
 			selfClose = true
-			p.inprocLink.close()
+			// While lingering, the link must stay up for writeLoop, which
+			// closes it when it returns.
+			select {
+			case <-p.abort:
+				p.inprocLink.close()
+			default:
+			}
 		}
 		return
 	}
@@ -244,6 +249,7 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 // when closeCh is closed.
 func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 	defer p.wg.Done()
+	defer close(p.writerDone)
 
 	// Wait for the link decision before choosing the data path. When both
 	// closeCh and linkReady fire in the same scheduling window (inproc link
@@ -251,14 +257,8 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 	// may pick closeCh. If linkReady was also ready, we must still enter
 	// inprocWriteLoop so its deferred peer.closeInCh() and link.close() run;
 	// skipping them leaves the peer with inChClosed==false (zombie pipe).
-	select {
-	case <-p.linkReady:
-	case <-closeCh:
-		select {
-		case <-p.linkReady:
-		default:
-			return
-		}
+	if !p.awaitLink(closeCh) {
+		return
 	}
 
 	if p.inprocLink != nil {
@@ -296,6 +296,50 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 		case <-p.done:
 			return
 		case <-closeCh:
+			p.flush()
+			return
+		}
+	}
+}
+
+// awaitLink waits for the inproc / non-inproc decision and reports whether it
+// was made. A closing socket goes on waiting for as long as it lingers.
+func (p *pipe) awaitLink(closeCh <-chan struct{}) bool {
+	select {
+	case <-p.linkReady:
+		return true
+	case <-closeCh:
+	}
+	select {
+	case <-p.linkReady:
+		return true
+	case <-p.abort:
+	}
+	select {
+	case <-p.linkReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// flush writes out what is left in outCh when the socket closes. A write stuck
+// past the linger period is released by socketBase.close closing the conn.
+func (p *pipe) flush() {
+	for {
+		select {
+		case <-p.abort:
+			return
+		case <-p.done:
+			return
+		default:
+		}
+		select {
+		case pm := <-p.outCh:
+			if sendFrames(p.conn, pm.prefix, pm.body) != nil {
+				return
+			}
+		default:
 			return
 		}
 	}
@@ -315,32 +359,14 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 	for {
 		select {
 		case pm := <-p.outCh:
-			msg := buildInprocMsg(pm)
-			select {
-			case peer.inCh <- msg:
-				select {
-				case peer.inReady <- struct{}{}:
-				default:
-				}
-			case <-link.closed:
-				return
-			case <-closeCh:
+			if !p.deliver(pm, closeCh) {
 				return
 			}
 			// Opportunistic drain.
 			for {
 				select {
 				case pm = <-p.outCh:
-					msg = buildInprocMsg(pm)
-					select {
-					case peer.inCh <- msg:
-						select {
-						case peer.inReady <- struct{}{}:
-						default:
-						}
-					case <-link.closed:
-						return
-					case <-closeCh:
+					if !p.deliver(pm, closeCh) {
 						return
 					}
 				default:
@@ -355,9 +381,50 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 		case <-link.closed:
 			return
 		case <-closeCh:
-			return
+			// Write out what is left, for as long as the socket lingers.
+			for {
+				select {
+				case <-p.abort:
+					return
+				default:
+				}
+				select {
+				case pm := <-p.outCh:
+					if !p.deliver(pm, closeCh) {
+						return
+					}
+				default:
+					return
+				}
+			}
 		}
 	}
+}
+
+// deliver puts pm on the inproc peer's receive queue. It returns false if the
+// writer has to stop.
+func (p *pipe) deliver(pm pipeMsg, closeCh <-chan struct{}) bool {
+	peer := p.peer
+	msg := buildInprocMsg(pm)
+	select {
+	case peer.inCh <- msg:
+	case <-p.inprocLink.closed:
+		return false
+	case <-closeCh:
+		// Lingering: wait until the peer makes room, unless it is closing too.
+		select {
+		case peer.inCh <- msg:
+		case <-p.abort:
+			return false
+		case <-peer.socketCloseCh:
+			return false
+		}
+	}
+	select {
+	case peer.inReady <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // buildInprocMsg combines a pipeMsg's prefix and body into a single Message
@@ -424,7 +491,14 @@ func (p *pipe) send(pm pipeMsg, closeCh <-chan struct{}) sendResult {
 
 // pipeSet is a goroutine-safe set of active pipes.
 type pipeSet struct {
-	mu    sync.Mutex
+	mu sync.Mutex
+
+	// departed holds pipes whose connection has ended but whose inCh still has
+	// messages for Recv. They are not sent to or routed to.
+	departed    []*pipe
+	nDeparted   atomic.Int32
+	dropInbound bool // set by sockets that never receive from the set
+
 	pipes []*pipe
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
 	robin int
@@ -459,9 +533,60 @@ func (ps *pipeSet) add(p *pipe) {
 func (ps *pipeSet) remove(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	delete(ps.byID, string(p.identity))
+	ps.removeLocked(p)
+}
+
+// retire removes a pipe whose connection has ended, keeping it readable while
+// messages are queued on it.
+func (ps *pipeSet) retire(p *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if !ps.removeLocked(p) || ps.dropInbound || len(p.inCh) == 0 {
+		return
+	}
+	ps.departed = append(ps.departed, p)
+	ps.nDeparted.Store(int32(len(ps.departed)))
+	// Wake a Recv that looked at departed before p was added to it.
+	close(ps.added)
+	ps.added = make(chan struct{})
+}
+
+// recvDeparted takes the next message left by a departed peer. It returns a nil
+// pipe if there is none.
+func (ps *pipeSet) recvDeparted() (Message, *pipe) {
+	if ps.nDeparted.Load() == 0 {
+		return nil, nil
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for len(ps.departed) > 0 {
+		p := ps.departed[0]
+		var msg Message
+		var ok bool
+		select {
+		case msg, ok = <-p.inCh:
+		default:
+		}
+		if !ok || len(p.inCh) == 0 {
+			ps.departed = ps.departed[1:]
+			ps.nDeparted.Store(int32(len(ps.departed)))
+		}
+		if ok {
+			return msg, p
+		}
+	}
+	return nil, nil
+}
+
+// removeLocked takes p out of the live pipes and reports whether it was there.
+func (ps *pipeSet) removeLocked(p *pipe) (found bool) {
+	// A newer peer may have taken over the identity.
+	if ps.byID[string(p.identity)] == p {
+		delete(ps.byID, string(p.identity))
+	}
 	for i, q := range ps.pipes {
 		if q == p {
+			found = true
 			ps.pipes = append(ps.pipes[:i], ps.pipes[i+1:]...)
 			if i < ps.robin {
 				ps.robin--
@@ -477,6 +602,7 @@ func (ps *pipeSet) remove(p *pipe) {
 	} else {
 		ps.fastSingle.Store(nil)
 	}
+	return found
 }
 
 // next returns the next pipe in round-robin order; nil if empty.

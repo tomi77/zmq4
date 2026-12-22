@@ -343,6 +343,9 @@ loop:
 **Amendment (2026-12-22), connection end:** on exit `subReader` also closes
 `pubPipe.done`, which stops the pipe's writer goroutine.
 
+**Amendment (2026-12-22), linger:** with `WithLinger`, `Close` lets each pipe's
+writer empty `outCh` before closing its connection.
+
 **Amendment (2026-12-22):** the original text skipped all command frames.
 libzmq sends subscriptions to ZMTP 3.1 peers as `SUBSCRIBE` / `CANCEL`
 commands (RFC 37), so PUB and XPUB must accept both forms. `XPUB.Recv` returns

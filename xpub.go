@@ -29,11 +29,14 @@ func NewXPUB(opts ...Option) *XPUB {
 		pp.wg.Add(2)
 		s.pubPipes.add(pp)
 		go pp.subReader(s.pubPipes)
-		go pp.writer(s.base.closeCh)
+		go pp.writer(s.base.closeCh, s.base.abortCh)
 		return nil
 	}
 	s.base.closeFn = func() {
 		pipes := s.pubPipes.all()
+		for _, pp := range pipes {
+			s.base.awaitWriter(pp.writerDone)
+		}
 		for _, pp := range pipes {
 			pp.conn.Close()
 		}

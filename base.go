@@ -5,6 +5,7 @@ import (
 	"net"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/security"
@@ -100,6 +101,9 @@ type socketBase struct {
 	pipes       *pipeSet
 	closeCh     chan struct{}
 	closeOnce   sync.Once
+	// abortCh is closed when a closing socket gives up on unsent messages.
+	abortCh   chan struct{}
+	abortOnce sync.Once
 	wg          sync.WaitGroup // tracks acceptor + handshake goroutines
 	listeners   []net.Listener
 	listenersMu sync.Mutex
@@ -125,6 +129,7 @@ func newSocketBase(cfg *socketConfig) socketBase {
 		cfg:     cfg,
 		pipes:   newPipeSet(),
 		closeCh: make(chan struct{}),
+		abortCh: make(chan struct{}),
 	}
 }
 
@@ -267,7 +272,7 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
 	}
 	identity := peerIdentity(meta)
 	p := newPipe(c, identity, sb.cfg.sndHWM, sb.cfg.rcvHWM, sb.cfg.sndOverflow)
-	p.socketCloseCh = sb.closeCh
+	sb.adopt(p)
 	if sb.cfg.monitorCh != nil {
 		p.onDisconnect = func(addr string) {
 			sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr})
@@ -279,13 +284,34 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
 	return nil
 }
 
+// adopt ties p to the socket's shutdown signals. Must be called before start.
+func (sb *socketBase) adopt(p *pipe) {
+	p.socketCloseCh = sb.closeCh
+	p.abort = sb.abortCh
+}
+
+func (sb *socketBase) abort() {
+	sb.abortOnce.Do(func() { close(sb.abortCh) })
+}
+
+// awaitWriter waits until a writer has returned or the socket stops lingering.
+func (sb *socketBase) awaitWriter(done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-sb.abortCh:
+	}
+}
+
 // close stops all acceptors and reader goroutines, waits for them to exit.
 // Idempotent.
 func (sb *socketBase) close() {
 	sb.closeOnce.Do(func() {
+		if sb.cfg.linger == 0 {
+			sb.abort()
+		}
 		close(sb.closeCh)
-		if sb.closeFn != nil {
-			sb.closeFn()
+		if sb.cfg.linger > 0 {
+			defer time.AfterFunc(sb.cfg.linger, sb.abort).Stop()
 		}
 		sb.listenersMu.Lock()
 		for _, ln := range sb.listeners {
@@ -297,11 +323,19 @@ func (sb *socketBase) close() {
 		// snapshot below is authoritative. ReadLoops are not tracked by sb.wg
 		// and are still blocked on ReadFrame — the pipes remain in pipeSet.
 		sb.wg.Wait()
+		if sb.closeFn != nil {
+			sb.closeFn()
+		}
 		// Snapshot all live pipes. Emit EventClosed for each before closing
 		// the connection so the remote address is still valid.
 		// Inproc readLoop does NOT call ps.remove on the closeCh path (it lets
 		// close() own cleanup), so inproc pipes are guaranteed to be here.
 		closing := sb.pipes.all()
+		// Let the writers flush their queues; they share one linger deadline.
+		for _, p := range closing {
+			sb.awaitWriter(p.writerDone)
+		}
+		sb.abort()
 		for _, p := range closing {
 			if p.conn != nil { // conn is nil in test-only pipes created without a real connection
 				sb.emit(SocketEvent{Type: EventClosed, Endpoint: p.conn.RemoteAddr().String()})
@@ -340,6 +374,10 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 		// are blocked is picked up. It is read before the pipes are looked at:
 		// an add() in between closes the channel we hold, so none is missed.
 		added := sb.pipes.currentAdded()
+
+		if msg, p := sb.pipes.recvDeparted(); p != nil {
+			return msg, p, nil
+		}
 
 		// Fast path: exactly one connected pipe — direct channel receive,
 		// no reflect.Select and no snapshot allocation.

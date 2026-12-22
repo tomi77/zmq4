@@ -48,6 +48,13 @@
 //
 // CURVE keys and options are in package [github.com/tomi77/zmq4/curve].
 //
+// # Closing
+//
+// Close discards messages that Send accepted but that have not been written out
+// yet. Set [WithLinger] to have Close wait for them.
+//
+// Messages already received from a peer stay readable after it disconnects.
+//
 // # Memory ownership
 //
 // Every [Message] returned by Recv is caller-owned: parts may be retained

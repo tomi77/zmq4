@@ -33,14 +33,14 @@ func (s *PAIR) exclusivePeer(c *conn.Conn) error {
 		// writeLoop), proactively evict it so a reconnecting peer can take over
 		// without waiting for the readLoop's deferred ps.remove to be scheduled.
 		if dead != nil && dead.inChClosed.Load() {
-			s.base.pipes.remove(dead)
+			s.base.pipes.retire(dead)
 		} else {
 			return ErrPairAlreadyConnected
 		}
 	}
 	identity := peerIdentity(c.PeerMetadata())
 	p := newPipe(c, identity, s.base.cfg.sndHWM, s.base.cfg.rcvHWM, s.base.cfg.sndOverflow)
-	p.socketCloseCh = s.base.closeCh
+	s.base.adopt(p)
 	linkOrStorePipe(c, p)
 	s.base.pipes.add(p)
 	p.start(s.base.pipes, s.base.closeCh)

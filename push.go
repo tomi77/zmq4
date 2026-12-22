@@ -9,7 +9,9 @@ type PUSH struct {
 }
 
 func NewPUSH(opts ...Option) *PUSH {
-	return &PUSH{base: newSocketBase(newSocketConfig(opts))}
+	s := &PUSH{base: newSocketBase(newSocketConfig(opts))}
+	s.base.pipes.dropInbound = true
+	return s
 }
 
 func (s *PUSH) Bind(ctx context.Context, endpoint string) error {

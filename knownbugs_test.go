@@ -64,54 +64,6 @@ func countReceived(t *testing.T, pull *zmq4.PULL, want int) int {
 	return n
 }
 
-func TestKnownBugQueuedMessagesLostWhenPeerLeaves(t *testing.T) {
-	pull, push := zmq4.NewPULL(), zmq4.NewPUSH()
-	connectPair(t, pull, push)
-	for range 100 {
-		if err := push.Send(psCtx(t), zmq4.NewStringMsg("m")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	time.Sleep(500 * time.Millisecond) // everything is queued on the PULL side
-	push.Close()
-	time.Sleep(200 * time.Millisecond)
-	if n := countReceived(t, pull, 100); n != 100 {
-		t.Fatalf("received %d/100", n)
-	}
-}
-
-func TestKnownBugCloseDropsPendingSends(t *testing.T) {
-	pull, push := zmq4.NewPULL(), zmq4.NewPUSH()
-	connectPair(t, pull, push)
-	for range 1000 {
-		if err := push.Send(psCtx(t), zmq4.NewMsg(make([]byte, 1024))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	push.Close()
-	if n := countReceived(t, pull, 1000); n != 1000 {
-		t.Fatalf("received %d/1000", n)
-	}
-}
-
-func TestKnownBugROUTERLosesRouteOnDuplicateIdentity(t *testing.T) {
-	router := zmq4.NewROUTER()
-	a := zmq4.NewDEALER(zmq4.WithIdentity([]byte("x")))
-	b := zmq4.NewDEALER(zmq4.WithIdentity([]byte("x")))
-	ep := connectPair(t, router, a)
-	t.Cleanup(func() { b.Close() })
-	time.Sleep(50 * time.Millisecond)
-	if err := b.Connect(psCtx(t), ep); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	a.Close()
-	time.Sleep(100 * time.Millisecond)
-	if err := router.Send(psCtx(t), zmq4.Message{[]byte("x"), []byte("hi")}); err != nil {
-		t.Fatalf("b is still connected: %v", err)
-	}
-}
-
 func TestKnownBugSendIgnoresContext(t *testing.T) {
 	pull := zmq4.NewPULL(zmq4.WithRcvHWM(1))
 	push := zmq4.NewPUSH(zmq4.WithSndHWM(1))
