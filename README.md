@@ -77,6 +77,17 @@ Exactly one peer; bidirectional.
 
 See [`examples/pair/`](./examples/pair/).
 
+## Closing
+
+`Close` discards messages that `Send` accepted but that have not been written out
+yet. To wait for them, set a linger period (negative means no limit):
+
+```go
+push := zmq4.NewPUSH(zmq4.WithLinger(time.Second))
+```
+
+Messages already received from a peer stay readable after it disconnects.
+
 ## Security
 
 Select a mechanism via constructor options:

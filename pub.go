@@ -21,7 +21,8 @@ type pubPipe struct {
 	subsPtr atomic.Pointer[[][]byte] // copy-on-write; matches() reads are lock-free
 
 	wg        sync.WaitGroup
-	done      chan struct{}  // closed by subReader; stops writer
+	done       chan struct{} // closed by subReader; stops writer
+	writerDone chan struct{}
 	subNotify chan<- Message // non-nil for XPUB: subscription frames go here
 }
 
@@ -31,6 +32,8 @@ func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
 		outCh:     make(chan Message, sndHWM),
 		subNotify: subNotify,
 		done:      make(chan struct{}),
+
+		writerDone: make(chan struct{}),
 	}
 	pp.subsPtr.Store(&[][]byte{})
 	return pp
@@ -97,8 +100,9 @@ func parseSubscription(f wire.Frame) (op byte, topic []byte, ok bool) {
 	return f.Body[0], f.Body[1:], true
 }
 
-func (pp *pubPipe) writer(closeCh <-chan struct{}) {
+func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 	defer pp.wg.Done()
+	defer close(pp.writerDone)
 	for {
 		select {
 		case msg := <-pp.outCh:
@@ -106,6 +110,28 @@ func (pp *pubPipe) writer(closeCh <-chan struct{}) {
 		case <-pp.done:
 			return
 		case <-closeCh:
+			pp.flush(abort)
+			return
+		}
+	}
+}
+
+// flush writes out what is left in outCh when the socket closes.
+func (pp *pubPipe) flush(abort <-chan struct{}) {
+	for {
+		select {
+		case <-abort:
+			return
+		case <-pp.done:
+			return
+		default:
+		}
+		select {
+		case msg := <-pp.outCh:
+			if sendFrames(pp.conn, nil, msg) != nil {
+				return
+			}
+		default:
 			return
 		}
 	}
@@ -213,11 +239,14 @@ func NewPUB(opts ...Option) *PUB {
 		pp.wg.Add(2)
 		s.pubPipes.add(pp)
 		go pp.subReader(s.pubPipes)
-		go pp.writer(s.base.closeCh)
+		go pp.writer(s.base.closeCh, s.base.abortCh)
 		return nil
 	}
 	s.base.closeFn = func() {
 		pipes := s.pubPipes.all()
+		for _, pp := range pipes {
+			s.base.awaitWriter(pp.writerDone)
+		}
 		for _, pp := range pipes {
 			pp.conn.Close()
 		}

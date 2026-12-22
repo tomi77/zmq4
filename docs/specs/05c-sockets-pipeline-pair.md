@@ -230,6 +230,10 @@ var (
 All other errors are inherited from F5a/F5b: `ErrClosed`, `ErrIncompatiblePeer`,
 `ErrSecurityMismatch`, `context.Canceled`, `context.DeadlineExceeded`.
 
+**Amendment (2026-12-22):** `Close` discards unsent messages unless
+`WithLinger` is set, and PULL and PAIR keep a departed peer's received messages
+readable (05a, queued messages).
+
 ### 6.2 Errors from lower layers
 
 Same forwarding rules as F5a §6.2. No additions specific to F5c.

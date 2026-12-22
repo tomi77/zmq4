@@ -22,7 +22,9 @@ type REQ struct {
 
 // NewREQ creates a new REQ socket with the given options.
 func NewREQ(opts ...Option) *REQ {
-	return &REQ{base: newSocketBase(newSocketConfig(opts))}
+	s := &REQ{base: newSocketBase(newSocketConfig(opts))}
+	s.base.pipes.dropInbound = true // Recv reads the active pipe directly
+	return s
 }
 
 func (s *REQ) Bind(ctx context.Context, endpoint string) error {

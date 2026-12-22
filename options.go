@@ -39,6 +39,7 @@ type socketConfig struct {
 	zapCaller        security.ZAPCaller // non-nil when WithZAPDomain is used
 	zapDomain        string
 	monitorCh        chan<- SocketEvent // non-nil when WithMonitor is used
+	linger           time.Duration      // how long Close flushes send queues; default 0
 }
 
 // localMeta returns the metadata this socket advertises in handshake as
@@ -198,6 +199,15 @@ func WithHandshakeTimeout(d time.Duration) Option {
 	return func(cfg *socketConfig) {
 		cfg.handshakeTimeout = d
 	}
+}
+
+// WithLinger sets how long Close waits for messages already accepted by Send to
+// be written out. The default, 0, discards them; a negative duration waits
+// without limit, so Close hangs if a peer stops reading. "Written out" means
+// handed to the transport (the peer's receive queue for inproc), not received by
+// the application on the other side.
+func WithLinger(d time.Duration) Option {
+	return func(cfg *socketConfig) { cfg.linger = d }
 }
 
 // WithSndHWM sets the outbound pipe queue capacity. Panics if n <= 0.
