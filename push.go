@@ -11,6 +11,7 @@ type PUSH struct {
 func NewPUSH(opts ...Option) *PUSH {
 	s := &PUSH{base: newSocketBase(newSocketConfig(opts))}
 	s.base.pipes.dropInbound = true
+	s.base.retain = true
 	return s
 }
 

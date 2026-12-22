@@ -46,6 +46,9 @@ type socketConfig struct {
 
 	heartbeatInterval time.Duration // how often a PING is sent; 0 = never
 	heartbeatTimeout  time.Duration
+
+	reconnectMin time.Duration // first delay before dialling again; 0 = never
+	reconnectMax time.Duration
 }
 
 // localMeta returns the metadata this socket advertises in handshake as
@@ -105,6 +108,8 @@ func newSocketConfig(opts []Option) *socketConfig {
 		rcvHWM:           1000,
 		sndOverflow:      Block,
 		maxFrameSize:     wire.MaxFrameBodySize,
+		reconnectMin:     defaultReconnectMin,
+		reconnectMax:     defaultReconnectMax,
 	}
 	// Default: NULL mechanism. Factory closures capture cfg pointer so
 	// WithIdentity applied later is picked up at connection time.
@@ -210,7 +215,8 @@ func WithHandshakeTimeout(d time.Duration) Option {
 
 // WithLinger sets how long Close waits for messages already accepted by Send to
 // be written out. The default, 0, discards them; a negative duration waits
-// without limit, so Close hangs if a peer stops reading. "Written out" means
+// without limit, so Close hangs if a peer stops reading, or if a lost server
+// with messages queued for it never returns. "Written out" means
 // handed to the transport (the peer's receive queue for inproc), not received by
 // the application on the other side.
 func WithLinger(d time.Duration) Option {
@@ -242,6 +248,26 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 		panic("zmq4: WithHeartbeat: interval and timeout must be > 0")
 	}
 	return func(cfg *socketConfig) { cfg.heartbeatInterval, cfg.heartbeatTimeout = interval, timeout }
+}
+
+// WithReconnect sets how a lost connection made with Connect is re-established:
+// the first retry comes after min, and the delay doubles up to max. The default
+// is 100ms and 30s; WithReconnect(0, 0) turns reconnecting off. It applies to
+// tcp and ipc, not inproc. Panics unless 0 < min <= max or both are 0.
+//
+// Connect itself still fails if the first attempt does. While there is no
+// connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
+// for the next one, up to the send high-water mark; they queue for it only when
+// no other peer is connected. REQ, REP, SUB and XSUB discard theirs, and SUB
+// and XSUB subscribe again. Data already written can be lost.
+//
+// A connection counts as lost once what it delivered has been taken in, so an
+// application that does not read a full queue delays the reconnect.
+func WithReconnect(min, max time.Duration) Option {
+	if (min != 0 || max != 0) && (min <= 0 || max < min) {
+		panic("zmq4: WithReconnect: need 0 < min <= max, or both 0")
+	}
+	return func(cfg *socketConfig) { cfg.reconnectMin, cfg.reconnectMax = min, max }
 }
 
 // connOptions returns the settings of each connection.

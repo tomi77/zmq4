@@ -6,6 +6,10 @@ Pure-Go [ZeroMQ](https://zeromq.org/) speaking [ZMTP 3.1](https://rfc.zeromq.org
 
 Peers have to speak ZMTP 3.1: with `libzmq` that means 4.3.3 or newer.
 
+A connection made with `Connect` over `tcp` or `ipc` is re-established when it
+is lost; `WithReconnect(min, max)` sets the delays, and `WithReconnect(0, 0)`
+turns it off.
+
 `WithHeartbeat(interval, timeout)` sends `PING` and drops a peer that has gone
 silent; it is off by default.
 

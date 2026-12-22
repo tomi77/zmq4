@@ -142,8 +142,8 @@ func phase1(items []pollEntry) []Event {
 			}
 		}
 		if item.events&POLLOUT != 0 {
-			for _, pp := range pipes {
-				if !pp.isBroken() && len(pp.outCh) < cap(pp.outCh) {
+			for _, pp := range item.base.pipes.sendable() {
+				if len(pp.outCh) < cap(pp.outCh) {
 					got |= POLLOUT
 					break
 				}

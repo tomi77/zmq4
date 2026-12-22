@@ -9,7 +9,9 @@ type DEALER struct {
 }
 
 func NewDEALER(opts ...Option) *DEALER {
-	return &DEALER{base: newSocketBase(newSocketConfig(opts))}
+	s := &DEALER{base: newSocketBase(newSocketConfig(opts))}
+	s.base.retain = true
+	return s
 }
 
 func (s *DEALER) Bind(ctx context.Context, endpoint string) error {

@@ -117,7 +117,14 @@ type socketBase struct {
 	// postHandshake, when non-nil, is called by addConn instead of the
 	// default newPipe path. The compatibility check always runs first.
 	// Used by PUB/XPUB (pubPipe creation) and SUB/XSUB (subscription replay).
-	postHandshake func(c *conn.Conn) error
+	postHandshake func(c *conn.Conn, ep *endpoint) (link, error)
+
+	// retain says that the send queue of an outgoing connection outlives it.
+	retain bool
+
+	// managers counts the goroutines that keep endpoints connected.
+	managersMu sync.Mutex
+	managers   sync.WaitGroup
 
 	// closeFn, when non-nil, is called inside close() before waiting for
 	// goroutines. Used by PUB/XPUB to close pubPipes and wait for their wg.
@@ -215,7 +222,7 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 		return // raw already closed by F4 on handshake failure
 	}
 	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: addr})
-	if err := sb.addConn(c, socketType); err != nil {
+	if _, err := sb.addConn(c, socketType, nil); err != nil {
 		// Unblock any inproc partner that stored itself in inprocPendingPipes while
 		// waiting for this server-side linkOrStorePipe call. Without this, the
 		// client's pipe goroutines block on linkReady indefinitely.
@@ -225,12 +232,31 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 }
 
 // connect dials endpoint, runs the ZMTP handshake, and adds the resulting
-// pipe. Blocking — returns after handshake succeeds or fails.
+// pipe. Blocking — returns after handshake succeeds or fails. A connection made
+// this way is re-established when it is lost.
 func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) error {
+	c, err := sb.dial(ctx, endpoint, socketType)
+	if err != nil {
+		return err
+	}
+	ep := sb.newEndpoint(endpoint, socketType)
+	l, err := sb.addConn(c, socketType, ep)
+	if err != nil {
+		c.Close()
+		return err
+	}
+	if ep != nil {
+		sb.manage(ep, l)
+	}
+	return nil
+}
+
+// dial connects to endpoint and runs the handshake.
+func (sb *socketBase) dial(ctx context.Context, endpoint, socketType string) (*conn.Conn, error) {
 	raw, err := transport.Dial(ctx, endpoint)
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventConnectFailed, Endpoint: endpoint, Err: err})
-		return err
+		return nil, err
 	}
 	sb.emit(SocketEvent{Type: EventConnected, Endpoint: endpoint})
 	hsCtx, cancel := context.WithTimeout(ctx, sb.cfg.handshakeTimeout)
@@ -239,23 +265,19 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 	mech, err := sb.cfg.clientMechFactory(socketType)
 	if err != nil {
 		raw.Close()
-		return err
+		return nil, err
 	}
 	c, err := conn.ClientHandshake(hsCtx, raw, mech, sb.cfg.connOptions()...)
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: endpoint, Err: err})
-		return err
+		return nil, err
 	}
 	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: endpoint})
-	if err := sb.addConn(c, socketType); err != nil {
-		c.Close()
-		return err
-	}
-	return nil
+	return c, nil
 }
 
 // addConn validates socket-type compatibility, creates a pipe, and starts it.
-func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
+func (sb *socketBase) addConn(c *conn.Conn, localSocketType string, ep *endpoint) (link, error) {
 	meta := c.PeerMetadata()
 	// Look up Socket-Type in wire.Metadata (a slice of MetadataProperty).
 	// Use the Get method for case-insensitive lookup.
@@ -264,19 +286,41 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string) error {
 	if peerType != "" {
 		allowed := compatiblePeers[localSocketType]
 		if !allowed[peerType] {
-			return ErrIncompatiblePeer
+			return link{}, ErrIncompatiblePeer
 		}
 	}
 	if sb.postHandshake != nil {
-		return sb.postHandshake(c)
+		return sb.postHandshake(c, ep)
 	}
 	identity := peerIdentity(meta)
 	p := newPipe(c, identity, sb.cfg.sndHWM, sb.cfg.rcvHWM, sb.cfg.sndOverflow)
 	sb.adopt(p)
+	sb.attach(p, c, ep)
 	linkOrStorePipe(c, p)
 	sb.pipes.add(p)
 	p.start(sb.pipes, sb.closeCh)
-	return nil
+	return p.link(), nil
+}
+
+// attach ties p to the endpoint it belongs to, if any. Must be called before p
+// is added to the pipe set.
+func (sb *socketBase) attach(p *pipe, c *conn.Conn, ep *endpoint) {
+	if ep == nil {
+		return
+	}
+	p.ep = ep
+	p.retain = sb.retains(c)
+}
+
+// retains reports whether the send queue towards c's peer should outlive the
+// connection. A reply left for a REQ peer could answer its next request.
+func (sb *socketBase) retains(c *conn.Conn) bool {
+	peerType, _ := c.PeerMetadata().Get("Socket-Type")
+	return sb.retain && string(peerType) != "REQ"
+}
+
+func (p *pipe) link() link {
+	return link{ended: p.done, writerDone: p.writerDone}
 }
 
 // adopt ties p to the socket's shutdown signals. Must be called before start.
@@ -325,6 +369,12 @@ func (sb *socketBase) close() {
 		// snapshot below is authoritative. ReadLoops are not tracked by sb.wg
 		// and are still blocked on ReadFrame — the pipes remain in pipeSet.
 		sb.wg.Wait()
+		// Endpoints that still have something to send go on reconnecting for as
+		// long as the socket lingers, and may add pipes until they are done.
+		// manage checks closeCh under this lock, so none starts after this.
+		sb.managersMu.Lock()
+		sb.managers.Wait()
+		sb.managersMu.Unlock()
 		if sb.closeFn != nil {
 			sb.closeFn()
 		}
@@ -490,15 +540,20 @@ func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh, added <-chan str
 // the chosen peer leaves first. before, if non-nil, runs on each pipe tried.
 func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pipe)) (*pipe, error) {
 	for {
-		p, err := sb.sendWaitPipe(ctx)
+		p, wake, err := sb.sendWaitPipe(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if before != nil {
 			before(p)
 		}
-		switch p.send(pm, sb.closeCh, ctx.Done()) {
-		case sendQueued:
+		// A parked queue is only second best: stop waiting on it when the set
+		// of pipes changes.
+		if !p.parked {
+			wake = nil
+		}
+		switch p.sendOrWake(pm, sb.closeCh, ctx.Done(), wake) {
+		case sendQueued, sendDropped:
 			return p, nil
 		case sendRefused:
 			return nil, ErrClosed
@@ -508,22 +563,23 @@ func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pi
 	}
 }
 
-// sendWaitPipe waits until a pipe is available for sending, then returns it.
-func (sb *socketBase) sendWaitPipe(ctx context.Context) (*pipe, error) {
+// sendWaitPipe waits until a pipe is available for sending, then returns it
+// with a channel that is closed when the set of pipes changes after that.
+func (sb *socketBase) sendWaitPipe(ctx context.Context) (*pipe, <-chan struct{}, error) {
 	for {
 		// Read the notification channel before next() so any concurrent add()
 		// between here and next() closes the channel we wait on — no missed wakeup.
 		added := sb.pipes.currentAdded()
 		p := sb.pipes.next()
 		if p != nil {
-			return p, nil
+			return p, added, nil
 		}
 		select {
 		case <-added:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-sb.closeCh:
-			return nil, ErrClosed
+			return nil, nil, ErrClosed
 		}
 	}
 }

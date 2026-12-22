@@ -27,6 +27,14 @@ type pubPipe struct {
 
 	// onDisconnect is called when the connection ends.
 	onDisconnect func(addr string)
+
+	// On an outgoing connection that is kept alive: the endpoint, and whether
+	// outCh and the filter outlive the connection. down marks a pipe that stays
+	// in the set only to go on queueing for the next one.
+	ep      *endpoint
+	retain  bool
+	down    atomic.Bool
+	closeCh <-chan struct{}
 }
 
 func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
@@ -45,10 +53,22 @@ func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
 func (pp *pubPipe) subReader(ps *pubPipeSet) {
 	defer pp.wg.Done()
 	defer func() {
-		ps.remove(pp)
 		if pp.onDisconnect != nil {
 			pp.onDisconnect(pp.conn.RemoteAddr().String())
 		}
+		if pp.retain {
+			select {
+			case <-pp.closeCh:
+			default:
+				// Stay in the set, so that Send goes on queueing for the
+				// next connection.
+				pp.down.Store(true)
+				close(pp.done)
+				pp.conn.Close()
+				return
+			}
+		}
+		ps.remove(pp)
 		pp.conn.Close()
 		close(pp.done)
 	}()
@@ -112,7 +132,11 @@ func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 	for {
 		select {
 		case msg := <-pp.outCh:
-			sendFrames(pp.conn, nil, msg) //nolint:errcheck
+			if err := sendFrames(pp.conn, nil, msg); err != nil && pp.retain {
+				// Leave the rest queued for the next connection.
+				pp.conn.Close()
+				return
+			}
 		case <-pp.done:
 			return
 		case <-closeCh:
@@ -200,10 +224,42 @@ func (ps *pubPipeSet) add(pp *pubPipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	old := *ps.pipesPtr.Load()
-	next := make([]*pubPipe, len(old)+1)
-	copy(next, old)
-	next[len(old)] = pp
+	next := make([]*pubPipe, 0, len(old)+1)
+	for _, q := range old {
+		// pp takes the place of its predecessor at the same endpoint.
+		if pp.ep == nil || q.ep != pp.ep {
+			next = append(next, q)
+		}
+	}
+	next = append(next, pp)
 	ps.pipesPtr.Store(&next)
+}
+
+// addPublisherPeer registers and starts the pipe of a new subscriber peer.
+func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSet, subNotify chan<- Message) (link, error) {
+	signalInprocNoPipe(c)
+	pp := newPubPipe(c, subNotify, sb.cfg.sndHWM)
+	pp.onDisconnect = sb.publisherPeerLeft
+	pp.closeCh = sb.closeCh
+	if ep != nil {
+		pp.ep = ep
+		pp.retain = sb.retains(c)
+		sb.pipes.mu.Lock()
+		switch {
+		case !pp.retain:
+			ep.pubOut = nil
+		case ep.pubOut != nil:
+			pp.outCh = ep.pubOut
+		default:
+			ep.pubOut = pp.outCh
+		}
+		sb.pipes.mu.Unlock()
+	}
+	pp.wg.Add(2)
+	ps.add(pp)
+	go pp.subReader(ps)
+	go pp.writer(sb.closeCh, sb.abortCh)
+	return link{ended: pp.done, writerDone: pp.writerDone}, nil
 }
 
 func (ps *pubPipeSet) remove(pp *pubPipe) {
@@ -239,15 +295,9 @@ func NewPUB(opts ...Option) *PUB {
 		base:     newSocketBase(newSocketConfig(append([]Option{withSndOverflow(Drop)}, opts...))),
 		pubPipes: newPubPipeSet(),
 	}
-	s.base.postHandshake = func(c *conn.Conn) error {
-		signalInprocNoPipe(c)
-		pp := newPubPipe(c, nil, s.base.cfg.sndHWM)
-		pp.onDisconnect = s.base.publisherPeerLeft
-		pp.wg.Add(2)
-		s.pubPipes.add(pp)
-		go pp.subReader(s.pubPipes)
-		go pp.writer(s.base.closeCh, s.base.abortCh)
-		return nil
+	s.base.retain = true
+	s.base.postHandshake = func(c *conn.Conn, ep *endpoint) (link, error) {
+		return s.base.addPublisherPeer(c, ep, s.pubPipes, nil)
 	}
 	s.base.closeFn = func() { s.base.closePublisherPipes(s.pubPipes) }
 	return s
@@ -268,7 +318,9 @@ func (sb *socketBase) closePublisherPipes(ps *pubPipeSet) {
 		sb.awaitWriter(pp.writerDone)
 	}
 	for _, pp := range pipes {
-		sb.emit(SocketEvent{Type: EventClosed, Endpoint: pp.conn.RemoteAddr().String()})
+		if !pp.down.Load() {
+			sb.emit(SocketEvent{Type: EventClosed, Endpoint: pp.conn.RemoteAddr().String()})
+		}
 		pp.conn.Close()
 	}
 	for _, pp := range pipes {
