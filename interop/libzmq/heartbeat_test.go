@@ -1,6 +1,5 @@
-//go:build libzmq && knownbugs
+//go:build libzmq
 
-// Confirmed incompatibilities that are not fixed yet; these tests FAIL.
 package libzmq
 
 import (
@@ -11,23 +10,28 @@ import (
 	"github.com/tomi77/zmq4"
 )
 
-func TestKnownBugLibzmqHeartbeat(t *testing.T) {
+// libzmq drops a peer that does not answer its PINGs.
+func TestLibzmqHeartbeat(t *testing.T) {
 	ep := freeEndpoint(t)
-	router := zmq4.NewROUTER()
+	events := make(chan zmq4.SocketEvent, 100)
+	router := zmq4.NewROUTER(zmq4.WithMonitor(events))
 	t.Cleanup(func() { router.Close() })
 	check(t, router.Bind(ctx(t), ep))
 	dealer := peer(t, pz.DEALER)
 	check(t, dealer.SetHeartbeatIvl(100*time.Millisecond))
-	// We never answer with PONG; keep libzmq from dropping the connection,
-	// which would hide the delivered PINGs.
-	check(t, dealer.SetHeartbeatTimeout(10*time.Second))
+	check(t, dealer.SetHeartbeatTimeout(300*time.Millisecond))
 	check(t, dealer.Connect(ep))
-	time.Sleep(400 * time.Millisecond) // let a few PINGs through
+	time.Sleep(time.Second)
 	_, err := dealer.Send("real", 0)
 	check(t, err)
 	m, err := router.Recv(ctx(t))
 	check(t, err)
 	if string(m[1]) != "real" {
 		t.Fatalf("first message is %q", m[1])
+	}
+	for len(events) > 0 {
+		if e := <-events; e.Type == zmq4.EventDisconnected {
+			t.Fatal("libzmq dropped the connection")
+		}
 	}
 }
