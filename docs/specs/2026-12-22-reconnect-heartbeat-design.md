@@ -59,6 +59,12 @@ follows the same rule. Data already handed to the kernel can be lost.
 | `PUSH`, `DEALER`, `PAIR` | the queue is kept |
 | `PUB`, `XPUB` | the queue is kept, and the old filter keeps queueing during the outage. The new connection starts with an empty filter |
 
+`SUB` also filters what it receives, as `libzmq` does: a publisher's retained
+queue may hold messages for topics the restarted subscriber no longer wants.
+Recorded `XSUB.Send` subscriptions are reference-counted, so a cancel is
+forwarded only when it has matched every subscribe. A full queue under the
+`Drop` policy drops the message without an error.
+
 ### Close
 
 Reconnect goroutines are not part of the wait that precedes lingering. While

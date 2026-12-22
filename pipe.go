@@ -86,7 +86,21 @@ type pipe struct {
 
 	// broken is closed by writeLoop when the peer stops taking data. The pipe is
 	// no longer sent to, while readLoop goes on reading what the peer had sent.
-	broken chan struct{}
+	broken     chan struct{}
+	brokenOnce sync.Once
+
+	// ep is set on pipes of an outgoing connection that is kept alive; retain
+	// says that its send queue survives the connection. parked marks the entry
+	// that holds such a queue while there is no connection: it has no conn and no
+	// goroutines.
+	ep     *endpoint
+	retain bool
+	parked bool
+	// handedOver is set once the queue has been parked; guarded by pipeSet.mu.
+	handedOver bool
+
+	// accept, if set, is asked about the first frame of each received message.
+	accept func([]byte) bool
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -139,7 +153,7 @@ func linkInproc(a, b *pipe) {
 func (p *pipe) start(ps *pipeSet, closeCh <-chan struct{}) {
 	p.wg.Add(2)
 	go p.readLoop(ps, closeCh)
-	go p.writeLoop(closeCh)
+	go p.writeLoop(ps, closeCh)
 }
 
 // readLoop reads multipart messages from the conn and delivers them to
@@ -228,6 +242,13 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 
 	// Non-inproc: readLoop is the sole closer of inCh.
 	defer p.closeInCh()
+	// Runs before inCh is closed: a Recv that sees it closed removes the pipe,
+	// and by then the queue has to be parked.
+	defer func() {
+		if !selfClose && p.retain {
+			p.handOver(ps, closeCh)
+		}
+	}()
 
 	// Non-inproc: read ZMTP frames from the conn.
 	// Pre-size for the common 2-frame case (REQ/REP delimiter+payload).
@@ -241,6 +262,10 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			continue // not application data
 		}
 		msg = append(msg, f.Body)
+		if !f.More && p.accept != nil && !p.accept(msg[0]) {
+			msg = msg[:0]
+			continue
+		}
 		if !f.More {
 			select {
 			case p.inCh <- msg:
@@ -257,12 +282,26 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	}
 }
 
+// handOver gives up the queue of a lost connection. The queue outlives it, so
+// the writer has to be gone before the next connection can take over.
+func (p *pipe) handOver(ps *pipeSet, closeCh <-chan struct{}) {
+	select {
+	case <-closeCh:
+		return
+	default:
+	}
+	p.markBroken()
+	p.conn.Close()
+	<-p.writerDone
+	ps.park(p)
+}
+
 // writeLoop drains outCh and writes messages to the peer. For inproc pipes
 // it delivers directly to the peer's inCh (bypassing ZMTP serialization).
 // For conn-based pipes it encodes frames and writes via conn.WriteMsg.
 // After each batch it signals outReady. Exits on error, peer shutdown, or
 // when closeCh is closed.
-func (p *pipe) writeLoop(closeCh <-chan struct{}) {
+func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	defer p.wg.Done()
 	defer close(p.writerDone)
 
@@ -284,7 +323,7 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 	// Non-inproc: conn-based write path with opportunistic drain.
 	for _, m := range p.preamble {
 		if err := sendFrames(p.conn, nil, m); err != nil {
-			p.writeFailed(err)
+			p.writeFailed(ps, err)
 			return
 		}
 	}
@@ -293,17 +332,17 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 		select {
 		case pm := <-p.outCh:
 			if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-				p.writeFailed(err)
+				p.writeFailed(ps, err)
 				return
 			}
 			// Opportunistic drain: process any messages already waiting in
 			// outCh without returning to the outer select (which yields to
 			// the scheduler). A single outReady token covers the whole batch.
-			for {
+			for !p.isBroken() {
 				select {
 				case pm = <-p.outCh:
 					if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-						p.writeFailed(err)
+						p.writeFailed(ps, err)
 						return
 					}
 				default:
@@ -317,6 +356,8 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 			}
 		case <-p.done:
 			return
+		case <-p.broken:
+			return
 		case <-closeCh:
 			p.flush()
 			return
@@ -327,12 +368,19 @@ func (p *pipe) writeLoop(closeCh <-chan struct{}) {
 // writeFailed stops the use of the pipe for sending. If the peer is gone, what
 // it had sent is still waiting to be read, so the connection is left for
 // readLoop to drain and close. Any other error closes it here.
-func (p *pipe) writeFailed(err error) {
+func (p *pipe) writeFailed(ps *pipeSet, err error) {
 	if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 		p.conn.Close()
 		return
 	}
-	close(p.broken)
+	p.markBroken()
+	if p.retain {
+		ps.park(p) // the writer is leaving: the queue is free for a successor
+	}
+}
+
+func (p *pipe) markBroken() {
+	p.brokenOnce.Do(func() { close(p.broken) })
 }
 
 func (p *pipe) isBroken() bool {
@@ -491,11 +539,18 @@ const (
 	sendRefused              // socket closing (Block) or queue full (Drop)
 	sendPeerGone             // the connection ended; nothing will drain the queue
 	sendCancelled            // cancel closed while waiting for queue space
+	sendDropped              // queue full under the Drop policy
+	sendRetry                // wake closed while waiting for queue space
 )
 
 // send enqueues pm for delivery according to the pipe's overflow policy.
 // cancel only ends a wait: pm is queued if there is room, even if it is closed.
 func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
+	return p.sendOrWake(pm, closeCh, cancel, nil)
+}
+
+// sendOrWake is send with a second way to end a wait, for choosing anew.
+func (p *pipe) sendOrWake(pm pipeMsg, closeCh, cancel, wake <-chan struct{}) sendResult {
 	select {
 	case <-p.done:
 		return sendPeerGone
@@ -509,7 +564,7 @@ func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
 		case p.outCh <- pm:
 			return sendQueued
 		default:
-			return sendRefused
+			return sendDropped
 		}
 	default: // Block
 		// Try without blocking first: single-case selects are much cheaper
@@ -535,6 +590,8 @@ func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
 			return sendPeerGone
 		case <-cancel:
 			return sendCancelled
+		case <-wake:
+			return sendRetry
 		}
 	}
 }
@@ -548,6 +605,10 @@ type pipeSet struct {
 	departed    []*pipe
 	nDeparted   atomic.Int32
 	dropInbound bool // set by sockets that never receive from the set
+
+	// parked holds the send queues of endpoints that have no connection. They
+	// are sent to only while no connected pipe can be.
+	parked []*pipe
 
 	pipes []*pipe
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
@@ -569,6 +630,14 @@ func newPipeSet() *pipeSet {
 func (ps *pipeSet) add(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	if p.ep != nil {
+		ps.unpark(p.ep)
+		if p.retain {
+			p.ep.takeOver(p)
+		} else {
+			p.ep.outCh = nil
+		}
+	}
 	ps.pipes = append(ps.pipes, p)
 	ps.byID[string(p.identity)] = p
 	if len(ps.pipes) == 1 {
@@ -597,8 +666,60 @@ func (ps *pipeSet) retire(p *pipe) {
 	ps.departed = append(ps.departed, p)
 	ps.nDeparted.Store(int32(len(ps.departed)))
 	// Wake a Recv that looked at departed before p was added to it.
+	ps.changed()
+}
+
+// park sets up the entry that holds p's send queue until the next connection.
+// It can be called more than once.
+func (ps *pipeSet) park(p *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if p.handedOver {
+		return
+	}
+	p.handedOver = true
+	ps.parked = append(ps.parked, &pipe{
+		ep: p.ep, parked: true, identity: p.identity, overflow: p.overflow,
+		outCh: p.outCh, outReady: p.outReady,
+		done: make(chan struct{}), broken: make(chan struct{}),
+	})
+	// Wake a Send that found nothing to send to before this.
+	ps.changed()
+}
+
+// changed wakes those waiting for a change to the set. ps.mu must be held.
+func (ps *pipeSet) changed() {
 	close(ps.added)
 	ps.added = make(chan struct{})
+}
+
+// unpark drops the parked entry of ep, releasing the senders waiting on it.
+// ps.mu must be held.
+func (ps *pipeSet) unpark(ep *endpoint) {
+	for i, q := range ps.parked {
+		if q.ep == ep {
+			ps.parked = append(ps.parked[:i], ps.parked[i+1:]...)
+			close(q.done)
+			return
+		}
+	}
+}
+
+// sendable returns the pipes a message could be queued on: the connected ones,
+// or the parked ones if there is none.
+func (ps *pipeSet) sendable() []*pipe {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	var live []*pipe
+	for _, p := range ps.pipes {
+		if !p.isBroken() {
+			live = append(live, p)
+		}
+	}
+	if live == nil {
+		live = append(live, ps.parked...)
+	}
+	return live
 }
 
 // recvDeparted takes the next message left by a departed peer. It returns a nil
@@ -666,6 +787,11 @@ func (ps *pipeSet) next() *pipe {
 			return p
 		}
 	}
+	if len(ps.parked) > 0 {
+		p := ps.parked[ps.robin%len(ps.parked)]
+		ps.robin++
+		return p
+	}
 	return nil
 }
 
@@ -676,6 +802,11 @@ func (ps *pipeSet) byIdentity(id []byte) *pipe {
 	defer ps.mu.Unlock()
 	if p := ps.byID[string(id)]; p != nil && !p.isBroken() {
 		return p
+	}
+	for _, p := range ps.parked {
+		if string(p.identity) == string(id) {
+			return p
+		}
 	}
 	return nil
 }

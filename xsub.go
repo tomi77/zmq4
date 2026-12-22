@@ -24,8 +24,8 @@ func NewXSUB(opts ...Option) *XSUB {
 	return s
 }
 
-func (s *XSUB) onNewConn(c *conn.Conn) error {
-	return s.base.addSubscriber(c, s.state)
+func (s *XSUB) onNewConn(c *conn.Conn, ep *endpoint) (link, error) {
+	return s.base.addSubscriber(c, s.state, ep, nil)
 }
 
 func (s *XSUB) Bind(ctx context.Context, endpoint string) error {
@@ -50,6 +50,10 @@ func (s *XSUB) Unsubscribe(topic string) error {
 // msg[0][0] must be 0x01 (subscribe) or 0x00 (unsubscribe). Used for proxy
 // forwarding of frames received from XPUB.Recv.
 //
+// Subscriptions sent this way are counted like those of Subscribe, and are
+// sent again after a reconnect. A cancel is forwarded only once it has matched
+// every subscribe to its topic.
+//
 // Send waits while a peer's queue is full. If ctx ends first it returns
 // ctx.Err(); peers that had room have the frame queued nonetheless.
 func (s *XSUB) Send(ctx context.Context, msg Message) error {
@@ -62,15 +66,45 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 		return nil
 	}
 	body := append([]byte(nil), msg[0]...) // copy caller's frame
+	// Record a subscription and pick the pipes in one step, so that each pipe
+	// gets it either here or in its replay.
+	var undo func([]byte) bool
+	forward := true
+	s.state.mu.Lock()
+	if len(body) > 0 {
+		switch body[0] {
+		case opSubscribe:
+			s.state.add(body[1:])
+			undo = s.state.remove
+		case opCancel:
+			_, had := s.state.subs[string(body[1:])]
+			forward = s.state.remove(body[1:])
+			if forward && had {
+				undo = s.state.add
+			}
+		}
+	}
+	var pipes []*pipe
+	if forward {
+		pipes = s.base.pipes.all()
+	}
+	s.state.mu.Unlock()
+
 	pm := pipeMsg{body: Message{body}}
 	var err error
-	for _, p := range s.base.pipes.all() {
+	for _, p := range pipes {
 		switch p.send(pm, s.base.closeCh, ctx.Done()) {
 		case sendRefused:
 			return ErrClosed
 		case sendCancelled:
 			err = ctx.Err()
 		}
+	}
+	// Take the record back, so that a retry is forwarded again.
+	if err != nil && undo != nil {
+		s.state.mu.Lock()
+		undo(body[1:])
+		s.state.mu.Unlock()
 	}
 	return err
 }

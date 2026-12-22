@@ -137,8 +137,8 @@ func TestPipeSendDrop(t *testing.T) {
 	p.outCh <- pipeMsg{body: Message{[]byte("first")}} // fill the queue
 
 	r := p.send(pipeMsg{body: Message{[]byte("second")}}, closeCh, nil)
-	if r != sendRefused {
-		t.Fatalf("send with Drop policy on full queue = %d, want sendRefused", r)
+	if r != sendDropped {
+		t.Fatalf("send with Drop policy on full queue = %d, want sendDropped", r)
 	}
 	if len(p.outCh) != 1 {
 		t.Fatalf("outCh len: got %d, want 1 (original message still there)", len(p.outCh))

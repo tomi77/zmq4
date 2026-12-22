@@ -23,15 +23,9 @@ func NewXPUB(opts ...Option) *XPUB {
 		pubPipes: newPubPipeSet(),
 		subCh:    make(chan Message, xpubSubChCap),
 	}
-	s.base.postHandshake = func(c *conn.Conn) error {
-		signalInprocNoPipe(c)
-		pp := newPubPipe(c, s.subCh, s.base.cfg.sndHWM)
-		pp.onDisconnect = s.base.publisherPeerLeft
-		pp.wg.Add(2)
-		s.pubPipes.add(pp)
-		go pp.subReader(s.pubPipes)
-		go pp.writer(s.base.closeCh, s.base.abortCh)
-		return nil
+	s.base.retain = true
+	s.base.postHandshake = func(c *conn.Conn, ep *endpoint) (link, error) {
+		return s.base.addPublisherPeer(c, ep, s.pubPipes, s.subCh)
 	}
 	s.base.closeFn = func() { s.base.closePublisherPipes(s.pubPipes) }
 	return s

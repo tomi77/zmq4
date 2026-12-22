@@ -18,13 +18,14 @@ type PAIR struct {
 
 func NewPAIR(opts ...Option) *PAIR {
 	s := &PAIR{base: newSocketBase(newSocketConfig(opts))}
+	s.base.retain = true
 	s.base.postHandshake = s.exclusivePeer
 	return s
 }
 
 // exclusivePeer is the postHandshake hook. mu serialises the len-check and
 // add so that two simultaneous inbound connections cannot both pass the guard.
-func (s *PAIR) exclusivePeer(c *conn.Conn) error {
+func (s *PAIR) exclusivePeer(c *conn.Conn, ep *endpoint) (link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.base.pipes.len() > 0 {
@@ -35,16 +36,17 @@ func (s *PAIR) exclusivePeer(c *conn.Conn) error {
 		if dead != nil && dead.inChClosed.Load() {
 			s.base.pipes.retire(dead)
 		} else {
-			return ErrPairAlreadyConnected
+			return link{}, ErrPairAlreadyConnected
 		}
 	}
 	identity := peerIdentity(c.PeerMetadata())
 	p := newPipe(c, identity, s.base.cfg.sndHWM, s.base.cfg.rcvHWM, s.base.cfg.sndOverflow)
 	s.base.adopt(p)
+	s.base.attach(p, c, ep)
 	linkOrStorePipe(c, p)
 	s.base.pipes.add(p)
 	p.start(s.base.pipes, s.base.closeCh)
-	return nil
+	return p.link(), nil
 }
 
 func (s *PAIR) Bind(ctx context.Context, endpoint string) error {

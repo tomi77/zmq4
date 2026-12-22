@@ -24,6 +24,7 @@ type REQ struct {
 func NewREQ(opts ...Option) *REQ {
 	s := &REQ{base: newSocketBase(newSocketConfig(opts))}
 	s.base.pipes.dropInbound = true // Recv reads the active pipe directly
+	s.base.cfg.sndOverflow = Block  // a dropped request would never be answered
 	return s
 }
 

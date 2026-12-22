@@ -13,7 +13,9 @@ type ROUTER struct {
 }
 
 func NewROUTER(opts ...Option) *ROUTER {
-	return &ROUTER{base: newSocketBase(newSocketConfig(opts))}
+	s := &ROUTER{base: newSocketBase(newSocketConfig(opts))}
+	s.base.retain = true
+	return s
 }
 
 func (s *ROUTER) Bind(ctx context.Context, endpoint string) error {
@@ -50,15 +52,23 @@ func (s *ROUTER) Send(ctx context.Context, msg Message) error {
 	if p == nil {
 		return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
 	}
-	switch p.send(pipeMsg{body: msg[1:]}, s.base.closeCh, ctx.Done()) {
-	case sendRefused:
-		return ErrClosed
-	case sendCancelled:
-		return ctx.Err()
-	case sendPeerGone:
-		return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
+	for {
+		switch p.send(pipeMsg{body: msg[1:]}, s.base.closeCh, ctx.Done()) {
+		case sendRefused:
+			return ErrClosed
+		case sendCancelled:
+			return ctx.Err()
+		case sendPeerGone:
+			// The identity may have moved to a new connection, or to the
+			// queue kept while there is none.
+			if next := s.base.pipes.byIdentity(msg[0]); next != nil && next != p {
+				p = next
+				continue
+			}
+			return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
+		}
+		return nil
 	}
-	return nil
 }
 
 func (s *ROUTER) Close() error {

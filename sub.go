@@ -2,7 +2,10 @@ package zmq4
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tomi77/zmq4/internal/conn"
 )
@@ -18,6 +21,27 @@ type subState struct {
 	// its replay or through its queue.
 	mu   sync.Mutex
 	subs map[string]int // topic → ref count; "" = subscribe-all
+
+	// topics is the keys of subs, for reading without the lock.
+	topics atomic.Pointer[[]string]
+}
+
+// matches reports whether topic starts with a subscribed prefix.
+func (ss *subState) matches(topic []byte) bool {
+	if topics := ss.topics.Load(); topics != nil {
+		for _, t := range *topics {
+			if len(topic) >= len(t) && string(topic[:len(t)]) == t {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// publish updates topics. ss.mu must be held.
+func (ss *subState) publish() {
+	topics := slices.Collect(maps.Keys(ss.subs))
+	ss.topics.Store(&topics)
 }
 
 func newSubState() *subState {
@@ -29,7 +53,11 @@ func newSubState() *subState {
 func (ss *subState) add(topic []byte) (isNew bool) {
 	key := string(topic)
 	ss.subs[key]++
-	return ss.subs[key] == 1
+	if ss.subs[key] > 1 {
+		return false
+	}
+	ss.publish()
+	return true
 }
 
 // remove decrements the ref count; returns true when count reaches zero.
@@ -38,6 +66,7 @@ func (ss *subState) remove(topic []byte) (wasLast bool) {
 	key := string(topic)
 	if ss.subs[key] <= 1 {
 		delete(ss.subs, key)
+		ss.publish()
 		return true
 	}
 	ss.subs[key]--
@@ -56,10 +85,12 @@ func (ss *subState) replay() []Message {
 
 // addSubscriber registers the pipe of a new publisher peer, which is first
 // sent the current subscriptions.
-func (sb *socketBase) addSubscriber(c *conn.Conn, ss *subState) error {
+func (sb *socketBase) addSubscriber(c *conn.Conn, ss *subState, ep *endpoint, accept func([]byte) bool) (link, error) {
 	// Subscriptions are never dropped, whatever the overflow policy says.
 	p := newPipe(c, peerIdentity(c.PeerMetadata()), sb.cfg.sndHWM, sb.cfg.rcvHWM, Block)
 	sb.adopt(p)
+	p.ep = ep
+	p.accept = accept
 	linkOrStorePipe(c, p)
 
 	ss.mu.Lock()
@@ -67,7 +98,7 @@ func (sb *socketBase) addSubscriber(c *conn.Conn, ss *subState) error {
 	p.preamble = ss.replay()
 	sb.pipes.add(p)
 	p.start(sb.pipes, sb.closeCh)
-	return nil
+	return p.link(), nil
 }
 
 // changeSubscription applies change to the subscription list and, if it says
@@ -116,8 +147,10 @@ func NewSUB(opts ...Option) *SUB {
 
 // onNewConn registers the pipe for fair-queue receive and replays the current
 // subscription list to the new peer.
-func (s *SUB) onNewConn(c *conn.Conn) error {
-	return s.base.addSubscriber(c, s.state)
+func (s *SUB) onNewConn(c *conn.Conn, ep *endpoint) (link, error) {
+	// Filter here too: a publisher may have queued messages before it knew
+	// what is wanted now.
+	return s.base.addSubscriber(c, s.state, ep, s.state.matches)
 }
 
 func (s *SUB) Bind(ctx context.Context, endpoint string) error {

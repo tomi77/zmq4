@@ -22,6 +22,8 @@ type socket interface {
 	Close() error
 }
 
+var noReconnect = zmq4.WithReconnect(0, 0)
+
 // waitForGoroutines polls until at most limit goroutines are running.
 func waitForGoroutines(t *testing.T, limit int) {
 	t.Helper()
@@ -41,10 +43,11 @@ func TestDisconnectedPeerGoroutinesExit(t *testing.T) {
 		srv  func() socket
 		cli  func() socket
 	}{
-		{"PUSH-PULL", func() socket { return zmq4.NewPULL() }, func() socket { return zmq4.NewPUSH() }},
-		{"PUB-SUB", func() socket { return zmq4.NewPUB() }, func() socket { return zmq4.NewSUB() }},
-		{"XPUB-XSUB", func() socket { return zmq4.NewXPUB() }, func() socket { return zmq4.NewXSUB() }},
-		{"PAIR", func() socket { return zmq4.NewPAIR() }, func() socket { return zmq4.NewPAIR() }},
+		// The client gives up on a lost server, so that nothing is left of it.
+		{"PUSH-PULL", func() socket { return zmq4.NewPULL() }, func() socket { return zmq4.NewPUSH(noReconnect) }},
+		{"PUB-SUB", func() socket { return zmq4.NewPUB() }, func() socket { return zmq4.NewSUB(noReconnect) }},
+		{"XPUB-XSUB", func() socket { return zmq4.NewXPUB() }, func() socket { return zmq4.NewXSUB(noReconnect) }},
+		{"PAIR", func() socket { return zmq4.NewPAIR() }, func() socket { return zmq4.NewPAIR(noReconnect) }},
 	} {
 		for _, transport := range []string{"tcp", "inproc"} {
 			t.Run(tc.name+"/"+transport+"/connecting side leaves", func(t *testing.T) {
