@@ -43,6 +43,14 @@ What F4 explicitly does **not** do:
   ID handling, ROUTER identity routing, PUSH/PULL fair-queueing — all F5.
 - **No heartbeat.** PING/PONG (RFC 23 §5.1) are pass-through commands at L4.
   Operational heartbeat (sender, pong-watcher, idle-detection) is F6.
+
+**Amendment (2026-12-22):** passing PING/PONG through delivered them to the
+application as messages, and libzmq drops a peer that never answers. F4 now
+answers PING with a PONG echoing its context and consumes both (§6 pseudocode
+predates this). The PONG is written from a separate goroutine, at most one
+pending per connection, so the reader never waits behind a stalled writer. F5
+drops any other command frame it does not handle. Sending PINGs is still not
+implemented.
 - **No HWM.** Per-pipe queue size is a socket-layer concern (F5/F6).
 - **No goroutines after handshake.** Handshake spawns one short-lived
   context-watcher; it exits before `*Conn` is returned. Post-handshake

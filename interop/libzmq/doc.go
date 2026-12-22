@@ -4,5 +4,4 @@
 //
 //	cd interop/libzmq
 //	go test -tags libzmq ./...             # must pass
-//	go test -tags libzmq,knownbugs ./...   # also runs the known failures
 package libzmq

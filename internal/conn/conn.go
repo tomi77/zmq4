@@ -1,6 +1,7 @@
 package conn
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"sync"
@@ -26,40 +27,77 @@ type Conn struct {
 	mech     security.Mechanism
 	peerMeta wire.Metadata
 
-	writeMu   sync.Mutex
-	closed    atomic.Bool
-	msgFrames [wire.MsgMaxFrames]wire.Frame // scratch for WriteMsg, used under writeMu
+	writeMu     sync.Mutex
+	closed      atomic.Bool
+	pongPending atomic.Bool
+	msgFrames   [wire.MsgMaxFrames]wire.Frame // scratch for WriteMsg, used under writeMu
 }
 
 // ReadFrame reads one post-handshake application frame. NOT goroutine-safe.
+// PING is answered here and, like PONG, never returned.
 // See *Conn doc-comment for the full return-value contract.
 func (c *Conn) ReadFrame() (wire.Frame, error) {
-	f, err := c.fr.ReadFrame()
-	if err != nil {
-		return wire.Frame{}, err
-	}
-	// CURVE carries everything, commands included, inside MESSAGE frames;
-	// Unwrap rejects anything else, so unauthenticated frames never get
-	// through. For NULL/PLAIN Unwrap is an alias pass-through.
-	if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
-		return c.mech.Unwrap(f)
-	}
-	// f.Kind == FrameCommand
-	cmd, perr := wire.ParseCommand(f.Body)
-	if perr != nil {
-		return wire.Frame{}, fmt.Errorf("conn: bad post-handshake command: %w", perr)
-	}
-	switch cmd.Name {
-	case wire.ErrorCommandName:
-		ec, eperr := wire.ParseError(cmd)
-		if eperr != nil {
-			return wire.Frame{}, fmt.Errorf("conn: malformed peer ERROR: %w", eperr)
+	for {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			return wire.Frame{}, err
 		}
-		return wire.Frame{}, &ErrPeerError{Reason: ec.Reason}
-	default:
-		// SUBSCRIBE / CANCEL / PING / PONG / unknown — pass through to F5.
-		return f, nil
+		// CURVE carries everything, commands included, inside MESSAGE frames;
+		// Unwrap rejects anything else, so unauthenticated frames never get
+		// through. For NULL/PLAIN Unwrap is an alias pass-through.
+		if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
+			f, err = c.mech.Unwrap(f)
+			if err != nil || f.Kind == wire.FrameMessage {
+				return f, err
+			}
+		}
+		cmd, perr := wire.ParseCommand(f.Body)
+		if perr != nil {
+			return wire.Frame{}, fmt.Errorf("conn: bad post-handshake command: %w", perr)
+		}
+		switch cmd.Name {
+		case wire.ErrorCommandName:
+			ec, eperr := wire.ParseError(cmd)
+			if eperr != nil {
+				return wire.Frame{}, fmt.Errorf("conn: malformed peer ERROR: %w", eperr)
+			}
+			return wire.Frame{}, &ErrPeerError{Reason: ec.Reason}
+		case wire.PingCommandName:
+			ping, pperr := wire.ParsePing(cmd)
+			if pperr != nil {
+				return wire.Frame{}, fmt.Errorf("conn: malformed PING: %w", pperr)
+			}
+			c.pong(ping.Context)
+		case wire.PongCommandName:
+			// We send no PINGs, so there is nothing to match it with.
+		default:
+			// SUBSCRIBE / CANCEL / unknown — pass through to F5.
+			return f, nil
+		}
 	}
+}
+
+// pong answers a PING from another goroutine: the reader must not wait behind a
+// write that the peer is not draining. While one PONG is pending, further PINGs
+// are not answered.
+func (c *Conn) pong(context []byte) {
+	if !c.pongPending.CompareAndSwap(false, true) {
+		return
+	}
+	cmd, err := wire.PongCommand{Context: bytes.Clone(context)}.Encode()
+	var body []byte
+	if err == nil {
+		body, err = wire.EncodeCommand(cmd)
+	}
+	if err != nil {
+		c.pongPending.Store(false)
+		return
+	}
+	go func() {
+		defer c.pongPending.Store(false)
+		// A write error surfaces on the reader and writer of the connection.
+		c.WriteFrame(wire.Frame{Kind: wire.FrameCommand, Body: body}) //nolint:errcheck
+	}()
 }
 
 // WriteMsg writes prefix followed by body as one logical ZMTP message,

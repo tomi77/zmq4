@@ -225,6 +225,9 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		if err != nil {
 			return
 		}
+		if f.Kind == wire.FrameCommand {
+			continue // not application data
+		}
 		msg = append(msg, f.Body)
 		if !f.More {
 			select {

@@ -198,6 +198,7 @@ goroutine scheduling.
 ## Non-goals (for now)
 
 - Backwards compatibility with ZMTP 3.0 / 2.0 / 1.0.
+- Sending heartbeats. `PING` from a peer is answered, but a silent dead peer is not detected.
 - Draft socket types (`CLIENT`/`SERVER`, `RADIO`/`DISH`, `SCATTER`/`GATHER`, `STREAM`).
 - Higher-level patterns (Majordomo, Clone, Freelance, Zyre) — those may live in separate modules later.
 
