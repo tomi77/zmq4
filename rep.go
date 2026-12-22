@@ -111,7 +111,7 @@ func splitEnvelope(msg Message) (envelope [][]byte, payload Message) {
 			// Cap the envelope slice at i+1 so that REP.Send's
 			// append(env, reply...) always allocates a fresh array and
 			// cannot overwrite payload frames in the shared backing array.
-			return msg[:i+1 : i+1], msg[i+1:]
+			return msg[: i+1 : i+1], msg[i+1:]
 		}
 	}
 	// No delimiter found — DEALER peer; treat all frames as payload.

@@ -1,0 +1,33 @@
+name: Interop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  libzmq:
+    name: libzmq
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: interop/libzmq/go.sum
+
+      - name: Install libzmq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libzmq3-dev pkg-config
+          pkg-config --modversion libzmq
+
+      - name: go test against libzmq
+        working-directory: interop/libzmq
+        run: go test -tags libzmq -count=1 ./...

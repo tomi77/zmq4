@@ -53,6 +53,9 @@
 // A Send waiting for room in a full queue returns when its context is done.
 // After that a [REP] still owes the reply: call Send again.
 //
+// Subscribe and Unsubscribe only queue the change for each peer, so they can
+// return before it is sent. They wait, without a context, while a queue is full.
+//
 // # Closing
 //
 // Close discards messages that Send accepted but that have not been written out
@@ -64,4 +67,9 @@
 //
 // Every [Message] returned by Recv is caller-owned: parts may be retained
 // and mutated freely without affecting the socket's internal state.
+//
+// Send keeps a reference to the buffers of the message until they are written
+// out, and over inproc hands them to the receiver as they are. Do not modify
+// them after Send; pass msg.Clone() to reuse them. [PUB] and [XPUB] send their
+// own copy.
 package zmq4

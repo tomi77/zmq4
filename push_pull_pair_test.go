@@ -226,6 +226,15 @@ func TestPAIRSecondPeerRejected(t *testing.T) {
 	}
 	t.Cleanup(func() { first.Close() })
 
+	// The server accepts connections concurrently, so make sure it has taken
+	// first before second connects.
+	if err := first.Send(ctx, zmq4.Message{[]byte("hello")}); err != nil {
+		t.Fatalf("first.Send: %v", err)
+	}
+	if _, err := server.Recv(ctx); err != nil {
+		t.Fatalf("server.Recv: %v", err)
+	}
+
 	second := zmq4.NewPAIR()
 	t.Cleanup(func() { second.Close() })
 	// Server accepts TCP but rejects in exclusivePeer goroutine — client sees nil.
