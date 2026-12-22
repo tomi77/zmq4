@@ -97,6 +97,66 @@ push := zmq4.NewPUSH(zmq4.WithLinger(time.Second))
 
 Messages already received from a peer stay readable after it disconnects.
 
+## Queues and high-water marks
+
+Each peer has a send queue and a receive queue, 1000 messages each by default
+(`WithSndHWM`, `WithRcvHWM`). The limits count messages, not bytes.
+
+When a send queue is full, `PUB` and `XPUB` drop the message for that peer. The
+other sending sockets make `Send` wait until there is room, the context is done
+or the socket closes. `WithSndHWMPolicy(zmq4.Block)` or
+`WithSndHWMPolicy(zmq4.Drop)` changes that; `REQ` always waits. Unlike `libzmq`,
+`ROUTER` waits by default too, so one slow peer can hold up its sender.
+
+A full receive queue stops reading from that peer, which pushes back on the
+sender. The exception is `XPUB`: it keeps up to 64 subscription notifications
+for `Recv` and drops further ones until there is room.
+
+## Monitoring
+
+`WithMonitor` reports lifecycle events on a channel you supply:
+
+```go
+events := make(chan zmq4.SocketEvent, 64)
+rep := zmq4.NewREP(zmq4.WithMonitor(events))
+go func() {
+	for ev := range events { // ends when rep is closed
+		if ev.Type == zmq4.EventHandshakeFailed {
+			log.Printf("%s: %v", ev.Endpoint, ev.Err)
+		}
+	}
+}()
+```
+
+The socket never blocks on the channel: events are dropped while it is full. The
+socket closes the channel, so do not close it or share it between sockets.
+
+## Polling
+
+A `Poller` waits for several sockets at once:
+
+```go
+poller := zmq4.NewPoller()
+_ = poller.Add(pull, zmq4.POLLIN)
+_ = poller.Add(sub, zmq4.POLLIN)
+
+ready, err := poller.Poll(time.Second) // negative waits forever, 0 only checks
+for _, ev := range ready {
+	switch ev.Socket {
+	case pull:
+		msg, err := pull.Recv(ctx)
+		// ...
+	case sub:
+		msg, err := sub.Recv(ctx)
+		// ...
+	}
+}
+```
+
+A `Poller` belongs to one goroutine. `POLLOUT` means that some peer has room in
+its queue, whatever the `REQ`/`REP` turn is. `PUB` and `XPUB` never report
+ready: neither `POLLOUT` nor, for `XPUB`, `POLLIN` for waiting subscriptions.
+
 ## Security
 
 Select a mechanism via constructor options:
@@ -133,6 +193,35 @@ clientOptions := curve.ClientOptions{
 ```
 
 See [`examples/curve-security/`](./examples/curve-security/) for a self-contained CURVE example.
+
+### ZAP
+
+The [`zap`](./zap/) package moves the accept decision of a server into one
+handler ([RFC 27](https://rfc.zeromq.org/spec/27/)), which can serve several
+sockets. It runs in the same process.
+
+```go
+router := zap.NewRouter(zap.HandlerFunc(func(r zap.Request) (zap.Reply, error) {
+	if r.Mechanism == "PLAIN" && check(r.Credentials[0], r.Credentials[1]) {
+		return zap.Reply{StatusCode: zap.StatusOK}, nil
+	}
+	return zap.Reply{StatusCode: zap.StatusDenied}, nil
+}))
+defer router.Close() // after the sockets that use it
+
+rep := zmq4.NewREP(
+	// Required but not called: ZAP takes its place.
+	zmq4.WithPLAINServer(func(_, _ []byte) error { return nil }),
+	zmq4.WithZAPDomain(router, "global"),
+)
+```
+
+Always check `r.Mechanism`. The credentials are empty for `NULL`, the username
+and password for `PLAIN`, and the client public key for `CURVE`. Requests are
+handled one at a time, so a slow handler delays every handshake.
+
+With `NULL`, a denied client's `Connect` can still return nil: the server
+rejects the connection just after, and the client keeps trying to reconnect.
 
 > CURVE was made compatible with `libzmq` after `v1.0.0` and does not
 > interoperate with that release: upgrade both ends together.
