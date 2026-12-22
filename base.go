@@ -209,7 +209,7 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 	if pas, ok := mech.(security.PeerAddrSetter); ok {
 		pas.SetPeerAddr(addr)
 	}
-	c, err := conn.ServerHandshake(hsCtx, raw, mech)
+	c, err := conn.ServerHandshake(hsCtx, raw, mech, conn.WithMaxFrameBodySize(sb.cfg.maxFrameSize))
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: addr, Err: err})
 		return // raw already closed by F4 on handshake failure
@@ -241,7 +241,7 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 		raw.Close()
 		return err
 	}
-	c, err := conn.ClientHandshake(hsCtx, raw, mech)
+	c, err := conn.ClientHandshake(hsCtx, raw, mech, conn.WithMaxFrameBodySize(sb.cfg.maxFrameSize))
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: endpoint, Err: err})
 		return err
