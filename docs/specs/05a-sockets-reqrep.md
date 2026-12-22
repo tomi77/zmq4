@@ -570,6 +570,13 @@ messages in `inCh` stays readable (`pipeSet.retire`) until `recvAny` has drained
 it; it is no longer sent to or routed to. `WithLinger` (default 0) makes `Close`
 wait for the writers to empty `outCh`, all against one deadline.
 
+**Amendment (2026-12-22), Send and ctx:** a `Send` waiting for queue space now
+returns `ctx.Err()` when `ctx` is done (previously it waited for the socket to
+close). A message that fits is queued even if `ctx` is already done. REQ goes
+back to idle; REP keeps the reply owed, so `Send` may be retried and `Recv`
+returns `ErrState`. `XSUB.Send` writes to the connection directly and still does
+not honour `ctx`.
+
 **Envelope management in REQ:**
 - `Send`: prepends one empty frame (`wire.Frame{Kind: FrameMessage, More: true, Body: nil}`) before the first payload frame.
 - `Recv`: reads frames until the first empty delimiter, then collects

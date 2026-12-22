@@ -16,7 +16,8 @@ import (
 type OverflowPolicy int
 
 const (
-	// Block causes the sender to wait until space is available or the socket closes.
+	// Block causes the sender to wait until space is available, the context of
+	// Send is done or the socket closes.
 	Block OverflowPolicy = iota
 	// Drop silently discards the message without blocking.
 	Drop

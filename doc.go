@@ -48,6 +48,11 @@
 //
 // CURVE keys and options are in package [github.com/tomi77/zmq4/curve].
 //
+// # Blocking sends
+//
+// A Send waiting for room in a full queue returns when its context is done.
+// After that a [REP] still owes the reply: call Send again.
+//
 // # Closing
 //
 // Close discards messages that Send accepted but that have not been written out

@@ -448,10 +448,12 @@ const (
 	sendQueued   sendResult = iota
 	sendRefused             // socket closing (Block) or queue full (Drop)
 	sendPeerGone            // the connection ended; nothing will drain the queue
+	sendCancelled           // cancel closed while waiting for queue space
 )
 
 // send enqueues pm for delivery according to the pipe's overflow policy.
-func (p *pipe) send(pm pipeMsg, closeCh <-chan struct{}) sendResult {
+// cancel only ends a wait: pm is queued if there is room, even if it is closed.
+func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
 	select {
 	case <-p.done:
 		return sendPeerGone
@@ -485,6 +487,8 @@ func (p *pipe) send(pm pipeMsg, closeCh <-chan struct{}) sendResult {
 			return sendRefused
 		case <-p.done:
 			return sendPeerGone
+		case <-cancel:
+			return sendCancelled
 		}
 	}
 }
