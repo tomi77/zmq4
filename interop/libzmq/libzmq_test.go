@@ -127,3 +127,30 @@ func TestLibzmqPLAINClient(t *testing.T) {
 		t.Fatalf("got %q", [][]byte(m))
 	}
 }
+
+func TestLibzmqPLAINServer(t *testing.T) {
+	check(t, pz.AuthStart())
+	t.Cleanup(pz.AuthStop)
+	pz.AuthPlainAdd("*", "u", "p")
+	ep := freeEndpoint(t)
+	server := peer(t, pz.DEALER)
+	check(t, server.ServerAuthPlain("*"))
+	check(t, server.Bind(ep))
+	dealer := zmq4.NewDEALER(zmq4.WithPLAIN("u", "p"))
+	t.Cleanup(func() { dealer.Close() })
+	check(t, dealer.Connect(ctx(t), ep))
+
+	check(t, dealer.Send(ctx(t), zmq4.NewStringMsg("hi")))
+	got, err := server.RecvMessage(0)
+	check(t, err)
+	if len(got) != 1 || got[0] != "hi" {
+		t.Fatalf("libzmq got %q", got)
+	}
+	_, err = server.SendMessage("yo")
+	check(t, err)
+	reply, err := dealer.Recv(ctx(t))
+	check(t, err)
+	if reply.String() != "yo" {
+		t.Fatalf("got %q", reply.String())
+	}
+}

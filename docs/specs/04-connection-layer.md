@@ -483,12 +483,17 @@ The full 64-byte greeting is sent via `wire.WriteGreeting` in a single
     validates mechanism format and as-server in {0,1}; F4 forwards via %w)
 4. if peerG.Mechanism != mech.Name() → ErrMechanismMismatch.
 5. if mech.Name() ∈ {"PLAIN", "CURVE"}:
-        if peerG.AsServer == ourSide {
+        if ourSide == server && peerG.AsServer {
             ErrRoleConflict
         }
    if mech.Name() == "NULL":
         // ignore as-server (RFC 23 §3.3.2: no semantic meaning).
 ```
+
+**Amendment (2026-12-22):** the check was `peerG.AsServer == ourSide`, which
+rejected every libzmq PLAIN/CURVE server: libzmq sends `as-server=0` in both
+roles. Only two declared servers are now a conflict; two clients fail in the
+mechanism state machine.
 
 (Alternative: have `ReadGreetingPhaseA` return the raw 11 bytes and
 splice them with the 53-byte remainder before `DecodeGreeting`. Same

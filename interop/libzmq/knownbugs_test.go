@@ -71,19 +71,6 @@ func TestKnownBugLibzmqCURVEServer(t *testing.T) {
 	}
 }
 
-func TestKnownBugLibzmqPLAINServer(t *testing.T) {
-	check(t, pz.AuthStart())
-	t.Cleanup(pz.AuthStop)
-	pz.AuthPlainAdd("*", "u", "p")
-	ep := freeEndpoint(t)
-	server := peer(t, pz.DEALER)
-	check(t, server.ServerAuthPlain("*"))
-	check(t, server.Bind(ep))
-	dealer := zmq4.NewDEALER(zmq4.WithPLAIN("u", "p"))
-	t.Cleanup(func() { dealer.Close() })
-	check(t, dealer.Connect(ctx(t), ep))
-}
-
 func TestKnownBugLibzmqHeartbeat(t *testing.T) {
 	ep := freeEndpoint(t)
 	router := zmq4.NewROUTER()
