@@ -355,6 +355,14 @@ For PUB, subscription events update the filter only. For XPUB, they are also
 enqueued to `subCh` (capacity 64) so `XPUB.Recv` can return them to the
 application.
 
+**Amendment (2026-12-23):** `subCh` holds `RcvHWM` frames and drops further ones.
+Only changes to a peer's subscriptions are enqueued: not one it already has, and
+not the cancelling of one it does not have. When a connection ends, a cancel is
+enqueued for each of its topics. A cancel is enqueued only for a subscribe that
+was, so a dropped frame cannot take another peer's subscription out of the count
+in an XSUB behind a proxy. A dropped subscribe can still leave a topic out, and
+a dropped cancel can leave one subscribed.
+
 ### 4.7 Subscription propagation on new connection
 
 After a successful handshake in SUB or XSUB, before the pipe is added to

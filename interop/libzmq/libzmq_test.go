@@ -154,3 +154,21 @@ func TestLibzmqPLAINServer(t *testing.T) {
 		t.Fatalf("got %q", reply.String())
 	}
 }
+
+func TestXPUBCancelsWhenLibzmqSubscriberLeaves(t *testing.T) {
+	ep := freeEndpoint(t)
+	xpub := zmq4.NewXPUB()
+	t.Cleanup(func() { xpub.Close() })
+	check(t, xpub.Bind(ctx(t), ep))
+	sub := peer(t, pz.SUB)
+	check(t, sub.SetSubscribe("a"))
+	check(t, sub.Connect(ep))
+	for _, want := range []string{"\x01a", "\x00a"} {
+		m, err := xpub.Recv(ctx(t))
+		check(t, err)
+		if m.String() != want {
+			t.Fatalf("got %q, want %q", m.String(), want)
+		}
+		sub.Close()
+	}
+}
