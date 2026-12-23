@@ -10,6 +10,10 @@ import (
 // name, side, raw conn RemoteAddr) before being returned. F5 uses
 // errors.Is to discriminate.
 var (
+	// ErrMessageTooLarge is returned by ReadFrame once the message being read
+	// exceeds WithMaxMessageSize.
+	ErrMessageTooLarge = errors.New("conn: message too large")
+
 	// ErrNoDeadline is returned before the constructor touches raw when
 	// the supplied ctx carries no deadline. Spec §6.6.
 	ErrNoDeadline = errors.New("conn: ctx must carry a deadline")

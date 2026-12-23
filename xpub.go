@@ -81,6 +81,9 @@ func (s *XPUB) Send(ctx context.Context, msg Message) error {
 // subscribed to one. Raise the limit if many subscriptions can arrive faster
 // than they are read.
 func (s *XPUB) Recv(ctx context.Context) (Message, error) {
+	if s.base.closed() {
+		return nil, ErrClosed
+	}
 	select {
 	case msg := <-s.subCh:
 		return msg, nil

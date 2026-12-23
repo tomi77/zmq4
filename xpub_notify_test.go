@@ -215,3 +215,43 @@ func TestXPUBDoesNotCancelWhatItDidNotReport(t *testing.T) {
 		t.Fatalf("after the unreported subscriber left: %q", got)
 	}
 }
+
+// A cancel from a peer that never subscribed does not reach the publisher, where
+// it would end somebody else's subscription.
+func TestProxyIgnoresCancelWithoutSubscribe(t *testing.T) {
+	back, front := freeEndpoint(t), freeEndpoint(t)
+	publisher := boundXPUB(t, back)
+	xsub := zmq4.NewXSUB()
+	defer xsub.Close()
+	if err := xsub.Connect(notifyCtx(t, 5*time.Second), back); err != nil {
+		t.Fatal(err)
+	}
+	xpub := boundXPUB(t, front)
+	go func() {
+		for {
+			msg, err := xpub.Recv(context.Background())
+			if err != nil {
+				return
+			}
+			if xsub.Send(context.Background(), msg) != nil {
+				return
+			}
+		}
+	}()
+
+	connectedSUB(t, front, "a")
+	if got := fmt.Sprintf("%q", notifications(publisher)); got != `["\x01a"]` {
+		t.Fatalf("subscribe: %s", got)
+	}
+	stray := zmq4.NewXSUB()
+	defer stray.Close()
+	if err := stray.Connect(notifyCtx(t, 5*time.Second), front); err != nil {
+		t.Fatal(err)
+	}
+	if err := stray.Send(notifyCtx(t, time.Second), zmq4.Message{[]byte("\x00a")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := notifications(publisher); len(got) != 0 {
+		t.Fatalf("after the stray cancel: %q", got)
+	}
+}

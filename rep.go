@@ -64,6 +64,9 @@ func (s *REP) Recv(ctx context.Context) (Message, error) {
 // ctx is done while the peer's queue is full, the reply stays owed and Send may
 // be called again.
 func (s *REP) Send(ctx context.Context, msg Message) error {
+	if s.base.closed() {
+		return ErrClosed
+	}
 	s.mu.Lock()
 	// envPipe is nil while a Recv or another Send is in progress.
 	if !s.recv || s.envPipe == nil {

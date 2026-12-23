@@ -23,6 +23,7 @@ type State struct {
 	domain   string
 	peerAddr string
 	zapMeta  wire.Metadata
+	userID   string       // from the ZAP reply
 	ready    wire.Command // held back until ZAP has accepted the peer
 }
 
@@ -97,13 +98,14 @@ func (s *State) Receive(cmd wire.Command) (out *wire.Command, done bool, err err
 		}
 		s.peer = seccommon.CloneMetadata(rc.Metadata)
 		if s.zap != nil {
-			code, _, zapMeta, zapErr := s.zap.Authenticate(
+			code, userID, zapMeta, zapErr := s.zap.Authenticate(
 				s.domain, s.peerAddr, "", "NULL", nil,
 			)
 			if zapErr != nil || code != "200" {
 				return s.failZAPDenied(code)
 			}
 			s.zapMeta = zapMeta
+			s.userID = userID
 			out = &s.ready
 		}
 		s.received = true
@@ -122,7 +124,8 @@ func (s *State) Receive(cmd wire.Command) (out *wire.Command, done bool, err err
 
 func (s *State) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
 	s.failed = true
-	reason := seccommon.SanitizeReason("ZAP " + statusCode)
+	statusCode = seccommon.ZAPStatus(statusCode)
+	reason := statusCode
 	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
 	if encErr != nil {
 		return nil, false, fmt.Errorf("null: encode ERROR: %w", encErr)
@@ -158,3 +161,6 @@ func (s *State) Unwrap(f wire.Frame) (wire.Frame, error) {
 
 // Name returns "NULL". See security.Mechanism.Name.
 func (s *State) Name() string { return "NULL" }
+
+// ZAPUserID returns the User-Id of the ZAP reply that accepted the peer.
+func (s *State) ZAPUserID() string { return s.userID }

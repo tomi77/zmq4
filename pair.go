@@ -23,6 +23,15 @@ func NewPAIR(opts ...Option) *PAIR {
 	return s
 }
 
+// occupied reports whether the one place for a peer is taken by a live one.
+func (s *PAIR) occupied() bool {
+	if s.base.pipes.len() == 0 {
+		return false
+	}
+	p := s.base.pipes.singlePipe()
+	return p == nil || !p.inChClosed.Load()
+}
+
 // exclusivePeer is the postHandshake hook. mu serialises the len-check and
 // add so that two simultaneous inbound connections cannot both pass the guard.
 func (s *PAIR) exclusivePeer(c *conn.Conn, ep *endpoint) (link, error) {
@@ -53,7 +62,12 @@ func (s *PAIR) Bind(ctx context.Context, endpoint string) error {
 	return s.base.bind(ctx, endpoint, "PAIR")
 }
 
+// Connect fails with ErrPairAlreadyConnected, without dialling, if there is a
+// peer already. The check cannot see a connection still being made.
 func (s *PAIR) Connect(ctx context.Context, endpoint string) error {
+	if !s.base.closed() && s.occupied() {
+		return ErrPairAlreadyConnected
+	}
 	return s.base.connect(ctx, endpoint, "PAIR")
 }
 

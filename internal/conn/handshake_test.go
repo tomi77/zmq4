@@ -386,7 +386,7 @@ func TestRunHandshakeLoopUnexpectedFrame(t *testing.T) {
 	stub := &stubMech{name: "NULL"}
 	cfg := newConfig(nil)
 	fw := wire.NewFrameWriter(a)
-	err := runHandshakeLoop(a, fw, stub, cfg)
+	err := runHandshakeLoop(context.Background(), a, fw, stub, cfg)
 	if !errors.Is(err, ErrUnexpectedFrame) {
 		t.Fatalf("err = %v, want ErrUnexpectedFrame", err)
 	}
@@ -405,7 +405,7 @@ func TestRunHandshakeLoopPeerERROR(t *testing.T) {
 	stub := &stubMech{name: "NULL"}
 	cfg := newConfig(nil)
 	fw := wire.NewFrameWriter(a)
-	err := runHandshakeLoop(a, fw, stub, cfg)
+	err := runHandshakeLoop(context.Background(), a, fw, stub, cfg)
 	if !errors.Is(err, ErrHandshakeFail) {
 		t.Fatalf("err = %v, want wrap of ErrHandshakeFail", err)
 	}
@@ -435,7 +435,7 @@ func TestRunHandshakeLoopMechReceiveError(t *testing.T) {
 	}
 	cfg := newConfig(nil)
 	fw := wire.NewFrameWriter(a)
-	err := runHandshakeLoop(a, fw, stub, cfg)
+	err := runHandshakeLoop(context.Background(), a, fw, stub, cfg)
 	if !errors.Is(err, ErrHandshakeFail) {
 		t.Fatalf("err = %v, want wrap of ErrHandshakeFail", err)
 	}
@@ -461,7 +461,7 @@ func TestRunHandshakeLoopMetadataCap(t *testing.T) {
 	stub := &stubMech{name: "NULL"}
 	cfg := newConfig(nil) // 8 KiB metadata cap.
 	fw := wire.NewFrameWriter(a)
-	err := runHandshakeLoop(a, fw, stub, cfg)
+	err := runHandshakeLoop(context.Background(), a, fw, stub, cfg)
 	if !errors.Is(err, ErrMetadataTooLarge) {
 		t.Fatalf("err = %v, want ErrMetadataTooLarge", err)
 	}
@@ -488,7 +488,7 @@ func TestRunHandshakeLoopCommandCap(t *testing.T) {
 	stub := &stubMech{name: "NULL"}
 	cfg := newConfig(nil)
 	fw := wire.NewFrameWriter(a)
-	err := runHandshakeLoop(a, fw, stub, cfg)
+	err := runHandshakeLoop(context.Background(), a, fw, stub, cfg)
 	if !errors.Is(err, ErrCommandTooLarge) {
 		t.Fatalf("err = %v, want ErrCommandTooLarge", err)
 	}

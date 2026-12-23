@@ -193,6 +193,41 @@ func errRoleConflict(ours, theirs bool) error {
 	return fmt.Errorf("%w: ours=%t peer=%t", ErrRoleConflict, ours, theirs)
 }
 
+// errorReason returns the reason carried by an ERROR command.
+func errorReason(cmd *wire.Command) (string, error) {
+	if cmd == nil || cmd.Name != wire.ErrorCommandName {
+		return "", errors.New("conn: not an ERROR command")
+	}
+	ec, err := wire.ParseError(*cmd)
+	return ec.Reason, err
+}
+
+// errAbandoned says that receive gave up on a mechanism that had not returned.
+var errAbandoned = errors.New("conn: handshake abandoned")
+
+// receive calls mech.Receive, which may run application code (a ZAP handler, an
+// authenticator) that no deadline on the connection can interrupt. If ctx is
+// done first the call is left to finish on its own, and mech must not be used
+// again.
+func receive(ctx context.Context, mech security.Mechanism, cmd wire.Command) (*wire.Command, bool, error) {
+	type result struct {
+		out  *wire.Command
+		done bool
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		out, done, err := mech.Receive(cmd)
+		ch <- result{out, done, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.out, r.done, r.err
+	case <-ctx.Done():
+		return nil, false, errAbandoned
+	}
+}
+
 // runHandshakeLoop drives mech.Receive against frames read from raw
 // until mech.Done() — or an error. Used by both ClientHandshake (after
 // emitting Start()'s command) and ServerHandshake.
@@ -212,7 +247,7 @@ func errRoleConflict(ours, theirs bool) error {
 // fw is the shared FrameWriter on raw (also used by emitERROR for
 // abort signalling). mech is the local Mechanism (already constructed
 // and, for the active side, already had Start() called by the caller).
-func runHandshakeLoop(raw net.Conn, fw *wire.FrameWriter, mech security.Mechanism, cfg *config) error {
+func runHandshakeLoop(ctx context.Context, raw net.Conn, fw *wire.FrameWriter, mech security.Mechanism, cfg *config) error {
 	hsfr := wire.NewFrameReader(raw, wire.WithMaxBodySize(int64(cfg.maxHandshakeCommandSize)))
 	for {
 		f, err := hsfr.ReadFrame()
@@ -245,9 +280,18 @@ func runHandshakeLoop(raw net.Conn, fw *wire.FrameWriter, mech security.Mechanis
 			return fmt.Errorf("%w: %s body=%dB cap=%dB",
 				ErrMetadataTooLarge, cmd.Name, len(cmd.Data), cfg.maxMetadataSize)
 		}
-		out, done, err := mech.Receive(cmd)
+		out, done, err := receive(ctx, mech, cmd)
+		if errors.Is(err, errAbandoned) {
+			return fmt.Errorf("%w: mech.Receive: %w", ErrHandshakeFail, ctx.Err())
+		}
 		if err != nil {
-			emitERROR(fw, err.Error())
+			// A ZAP refusal goes out as the bare status code, which is what
+			// peers such as libzmq look for.
+			if ec, perr := errorReason(out); perr == nil && errors.Is(err, security.ErrZAPDenied) {
+				emitERROR(fw, ec)
+			} else {
+				emitERROR(fw, err.Error())
+			}
 			return fmt.Errorf("%w: mech.Receive: %v", ErrHandshakeFail, err)
 		}
 		if out != nil {
@@ -398,7 +442,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			}
 		}
 		// 3. Drive the loop.
-		if err := runHandshakeLoop(raw, fw, mech, cfg); err != nil {
+		if err := runHandshakeLoop(ctx, raw, fw, mech, cfg); err != nil {
 			return err // readyWritten goroutine is unblocked by raw.Close() in the error path
 		}
 		// Wait for the server's READY goroutine to finish writing before
@@ -416,6 +460,10 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		// CURVE carries each frame inside a larger MESSAGE command; the limit
 		// is on the frame itself.
 		maxBody := cfg.maxFrameBodySize
+		// No frame of an acceptable message is larger than the message.
+		if cfg.maxMessageSize > 0 {
+			maxBody = min(maxBody, cfg.maxMessageSize)
+		}
 		if mech.Name() == "CURVE" && maxBody <= math.MaxInt64-curveMessageOverhead {
 			maxBody += curveMessageOverhead
 		}
@@ -424,6 +472,11 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			fw:       fw,
 			mech:     mech,
 			peerMeta: peerMeta,
+
+			maxMessage: cfg.maxMessageSize,
+		}
+		if zu, ok := mech.(security.ZAPUser); ok {
+			c.userID = zu.ZAPUserID()
 		}
 		// inproc peers cannot go away unnoticed: no heartbeat, no TTL.
 		var source io.Reader = raw

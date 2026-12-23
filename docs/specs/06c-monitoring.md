@@ -268,3 +268,7 @@ All tests use `inproc://` transport (no external deps, no port allocation).
 ## 7. Open questions
 
 None. All decisions resolved during design review (2026-05-11).
+
+**Amendment (2026-12-23).** A server also emits `EventDisconnected`, with `Err`
+set, for a peer it turns away after the handshake. `SocketEvent.UserID` carries
+the `User-Id` of the ZAP reply on the server's `EventHandshakeSucceeded`.

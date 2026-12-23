@@ -27,6 +27,10 @@ type Conn struct {
 	fw       *wire.FrameWriter
 	mech     security.Mechanism
 	peerMeta wire.Metadata
+	userID   string // of the ZAP reply, if any
+
+	maxMessage int64 // zero means no limit
+	message    int64 // size of the message being read
 
 	writeMu     sync.Mutex
 	closed      atomic.Bool
@@ -35,6 +39,24 @@ type Conn struct {
 
 	live *liveness     // nil on inproc connections
 	stop chan struct{} // stops sendPings; nil if we send none
+}
+
+// UserID returns the User-Id of the ZAP reply that accepted the peer.
+func (c *Conn) UserID() string { return c.userID }
+
+// count adds f to the message being read, and fails once it is too large.
+func (c *Conn) count(f wire.Frame) error {
+	if c.maxMessage == 0 {
+		return nil
+	}
+	c.message += int64(len(f.Body)) + MessageFrameCost
+	if c.message > c.maxMessage {
+		return ErrMessageTooLarge
+	}
+	if !f.More {
+		c.message = 0
+	}
+	return nil
 }
 
 // ReadFrame reads one post-handshake application frame. NOT goroutine-safe.
@@ -51,8 +73,14 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 		// through. For NULL/PLAIN Unwrap is an alias pass-through.
 		if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
 			f, err = c.mech.Unwrap(f)
-			if err != nil || f.Kind == wire.FrameMessage {
-				return f, err
+			if err == nil && f.Kind == wire.FrameMessage {
+				err = c.count(f)
+			}
+			if err != nil {
+				return wire.Frame{}, err
+			}
+			if f.Kind == wire.FrameMessage {
+				return f, nil
 			}
 		}
 		cmd, perr := wire.ParseCommand(f.Body)

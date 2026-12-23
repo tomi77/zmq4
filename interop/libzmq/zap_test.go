@@ -52,3 +52,39 @@ func TestLibzmqNULLClientWithZAP(t *testing.T) {
 		})
 	}
 }
+
+// libzmq tells a refused client from a broken connection by the reason of the
+// ERROR, which has to be the bare status code. PLAIN is not covered: the libzmq
+// client does not recognise a correctly encoded ERROR there.
+func TestLibzmqSeesZAPRefusal(t *testing.T) {
+	router := zap.NewRouter(zap.HandlerFunc(func(zap.Request) (zap.Reply, error) {
+		return zap.Reply{StatusCode: zap.StatusDenied}, nil
+	}))
+	t.Cleanup(func() { router.Close() })
+
+	for _, mech := range []string{"NULL", "CURVE"} {
+		t.Run(mech, func(t *testing.T) {
+			opts := []zmq4.Option{zmq4.WithZAPDomain(router, "d")}
+			req := peer(t, pz.REQ)
+			if mech == "CURVE" {
+				opts = append(opts, curveServer(t, req))
+			}
+			rep := zmq4.NewREP(opts...)
+			t.Cleanup(func() { rep.Close() })
+			ep := freeEndpoint(t)
+			check(t, rep.Bind(ctx(t), ep))
+
+			addr := "inproc://zap-refusal-" + mech
+			check(t, req.Monitor(addr, pz.EVENT_HANDSHAKE_FAILED_AUTH))
+			watch := peer(t, pz.PAIR)
+			check(t, watch.Connect(addr))
+			check(t, req.Connect(ep))
+
+			event, _, value, err := watch.RecvEvent(0)
+			check(t, err)
+			if event != pz.EVENT_HANDSHAKE_FAILED_AUTH || value != 400 {
+				t.Fatalf("event = %v %d, want an authentication failure with 400", event, value)
+			}
+		})
+	}
+}

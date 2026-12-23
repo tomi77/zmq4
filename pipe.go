@@ -123,11 +123,25 @@ func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow Overflo
 	}
 }
 
+// freed tells whoever waits for room that the writer has taken a message.
+func (p *pipe) freed() {
+	p.room.freed()
+	select {
+	case p.outReady <- struct{}{}:
+	default:
+	}
+}
+
 // closeInCh closes inCh exactly once; safe to call from multiple goroutines.
 func (p *pipe) closeInCh() {
 	p.inChCloseOnce.Do(func() {
 		p.inChClosed.Store(true)
 		close(p.inCh)
+		// Recv returns at once now, which a Poller has to hear of.
+		select {
+		case p.inReady <- struct{}{}:
+		default:
+		}
 	})
 }
 
@@ -337,30 +351,26 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	for {
 		select {
 		case pm := <-p.outCh:
-			p.room.freed()
+			p.freed()
 			if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
 				p.writeFailed(ps, err)
 				return
 			}
 			// Opportunistic drain: process any messages already waiting in
 			// outCh without returning to the outer select (which yields to
-			// the scheduler). A single outReady token covers the whole batch.
+			// the scheduler).
+		drain:
 			for !p.isBroken() {
 				select {
 				case pm = <-p.outCh:
-					p.room.freed()
+					p.freed()
 					if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
 						p.writeFailed(ps, err)
 						return
 					}
 				default:
-					goto batchDone
+					break drain
 				}
-			}
-		batchDone:
-			select {
-			case p.outReady <- struct{}{}:
-			default:
 			}
 		case <-p.done:
 			return
@@ -473,26 +483,22 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 	for {
 		select {
 		case pm := <-p.outCh:
-			p.room.freed()
+			p.freed()
 			if !p.deliver(pm, closeCh) {
 				return
 			}
 			// Opportunistic drain.
+		drain:
 			for {
 				select {
 				case pm = <-p.outCh:
-					p.room.freed()
+					p.freed()
 					if !p.deliver(pm, closeCh) {
 						return
 					}
 				default:
-					goto inprocDone
+					break drain
 				}
-			}
-		inprocDone:
-			select {
-			case p.outReady <- struct{}{}:
-			default:
 			}
 		case <-link.closed:
 			return

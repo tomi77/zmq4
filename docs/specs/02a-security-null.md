@@ -317,3 +317,10 @@ Frozen tag remains valid (additive on frozen surface).
   not implemented here.
 - `docs/specs/01-zmtp-wire-protocol.md` — `READY` / `ERROR` wire format.
 - `docs/specs/00-meta-overview.md` — phase plan, layering rules.
+
+**Amendment (2026-12-23).** When ZAP refuses a peer, the reason of the `ERROR`
+is the bare status code (`300`, `400` or `500`; `500` also for a failed
+handler), in NULL, PLAIN and CURVE. A `libzmq` client reports it as an
+authentication failure with NULL and CURVE, but not with PLAIN: there its own
+server misencodes the command name (`5e 52 52 4f 52` for `05 45 52 52 4f 52`)
+and its client does not recognise a correct one. The `User-Id` of an accepting reply is kept for the monitor event.
