@@ -472,6 +472,13 @@ Open Q §9.4.
 
 ### 4.6 Identity assignment (ROUTER)
 
+**Amendment (2026-12-23):** an identity belongs to one peer at a time, counting
+the queue kept for a lost endpoint that is being redialled. ROUTER closes the
+connection of a second peer that announces it, and `Connect` returns
+`ErrDuplicateIdentity`. With `WithRouterHandover` the new peer takes the
+identity over and the old connection is closed instead. The holder's own
+endpoint may always come back.
+
 ```go
 func peerIdentity(meta wire.Metadata) []byte {
     if id, ok := meta["Identity"]; ok && len(id) > 0 {

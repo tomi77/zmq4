@@ -133,6 +133,11 @@ type socketBase struct {
 	// retain says that the send queue of an outgoing connection outlives it.
 	retain bool
 
+	// uniqueIdentity says that peers are addressed by identity, so no two may
+	// share one. identityMu makes checking and adding a peer one step.
+	uniqueIdentity bool
+	identityMu     sync.Mutex
+
 	// managers counts the goroutines that keep endpoints connected.
 	managersMu sync.Mutex
 	managers   sync.WaitGroup
@@ -363,6 +368,19 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string, ep *endpoint
 	p := newPipe(c, identity, sb.cfg.sndHWM, sb.cfg.rcvHWM, sb.cfg.sndOverflow)
 	sb.adopt(p)
 	sb.attach(p, c, ep)
+	if sb.uniqueIdentity {
+		// Held until p is in the set, so that two peers cannot both claim it.
+		sb.identityMu.Lock()
+		defer sb.identityMu.Unlock()
+		if q := sb.pipes.holder(identity, ep); q != nil {
+			if !sb.cfg.routerHandover {
+				return link{}, ErrDuplicateIdentity
+			}
+			if !q.parked {
+				defer q.drop()
+			}
+		}
+	}
 	linkOrStorePipe(c, p)
 	sb.pipes.add(p)
 	p.start(sb.pipes, sb.closeCh)
