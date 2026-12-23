@@ -41,7 +41,7 @@ three concrete implementations to compare.
 | §3.2 PLAIN mechanism | **F2b**. |
 | §3.3 CURVE mechanism | **F2c**. |
 | §2.4 Metadata properties (Socket-Type, Identity, Resource, ...) | **Pass-through only.** Security ferries metadata; semantic validation lives in F5. |
-| ZAP (RFC 27) authentication hook for NULL | **Out of scope.** RFC 37 §3.1 says NULL servers MAY invoke ZAP. Deferred to F6 alongside ZAP itself. |
+| ZAP (RFC 27) authentication hook for NULL | **Added in F6** through `ConfigureZAP`. A server with ZAP holds back its `READY`: `Start` returns the zero `Command`, and `Receive` returns `READY` once ZAP has accepted the peer, or `ERROR` alone when it has not. |
 
 ## 3. ABNF reference
 

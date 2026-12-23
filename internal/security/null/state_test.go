@@ -366,9 +366,9 @@ func TestNullServerZAPAllow(t *testing.T) {
 	s.ConfigureZAP(&mockZAP{code: "200", uid: "alice"}, "test")
 	s.SetPeerAddr("1.2.3.4:9000")
 
-	// Server must Start() first.
-	if _, err := s.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
+	// Server must Start() first. READY waits for ZAP.
+	if cmd, err := s.Start(); err != nil || cmd.Name != "" {
+		t.Fatalf("Start = %q, %v; want nothing to send", cmd.Name, err)
 	}
 
 	peerReady, _ := wire.ReadyCommand{}.Encode()
@@ -376,8 +376,8 @@ func TestNullServerZAPAllow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Receive: unexpected error %v", err)
 	}
-	if out != nil {
-		t.Fatalf("out = %v, want nil", out)
+	if out == nil || out.Name != wire.ReadyCommandName {
+		t.Fatalf("out = %v, want READY", out)
 	}
 	if !done {
 		t.Fatal("done = false, want true")

@@ -219,9 +219,6 @@ Always check `r.Mechanism`. The credentials are empty for `NULL`, the username
 and password for `PLAIN`, and the client public key for `CURVE`. Requests are
 handled one at a time, so a slow handler delays every handshake.
 
-With `NULL`, a denied client's `Connect` can still return nil: the server
-rejects the connection just after, and the client keeps trying to reconnect.
-
 > CURVE was made compatible with `libzmq` after `v1.0.0` and does not
 > interoperate with that release: upgrade both ends together.
 
