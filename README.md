@@ -102,8 +102,10 @@ Messages already received from a peer stay readable after it disconnects.
 Each peer has a send queue and a receive queue, 1000 messages each by default
 (`WithSndHWM`, `WithRcvHWM`). The limits count messages, not bytes.
 
-When a send queue is full, `PUB` and `XPUB` drop the message for that peer. The
-other sending sockets make `Send` wait until there is room, the context is done
+`PUSH`, `DEALER` and `REQ` pass over a peer whose send queue is full, so one that
+stops reading does not hold up the others; what follows applies to them once
+every queue is full. When a send queue is full, `PUB` and `XPUB` drop the message
+for that peer. The other sending sockets make `Send` wait until there is room, the context is done
 or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
 `PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. Unlike
 `libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.

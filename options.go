@@ -15,6 +15,8 @@ import (
 )
 
 // OverflowPolicy specifies what happens when a pipe's send queue (SNDHWM) is full.
+// PUSH, DEALER, PAIR and REQ choose among their peers and pass over those with a
+// full queue, so for them it applies when every queue is full.
 type OverflowPolicy int
 
 const (

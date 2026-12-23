@@ -45,10 +45,10 @@ Forbidden dependencies: none — L5 is the top layer. No `cgo`.
 
 | RFC 30 § | F5c covers |
 |----------|-----------|
-| §2 PUSH — send only, round-robin across peers | **Yes** — `sendWaitPipe` round-robin; no `Recv`. |
+| §2 PUSH — send only, round-robin across peers | **Yes** — `sendToAny` round-robin over the peers with room in their queue; no `Recv`. |
 | §2 PULL — receive only, fair-queue across peers | **Yes** — `recvAny` fair-queue; no `Send`. |
 | §2 Compatible pair: PUSH↔PULL only | **Yes** — `compatiblePeers` table. |
-| §2 PUSH blocks when no peers (no drop) | **Yes** — `sendWaitPipe` blocks until a pipe is available. |
+| §2 PUSH blocks when no peers (no drop) | **Yes** — `sendToAny` blocks until a pipe is available. |
 
 ### RFC 31/EXPAIR
 
@@ -160,7 +160,7 @@ type PUSH struct{ base socketBase }
 type PULL struct{ base socketBase }
 ```
 
-`PUSH.Send` calls `sendWaitPipe` (same as `DEALER.Send`).
+`PUSH.Send` calls `sendToAny` (same as `DEALER.Send`).
 `PULL.Recv` calls `recvAny` (same as `REP.Recv` and `DEALER.Recv`).
 No goroutines beyond the standard acceptor and pipe reader started by
 `socketBase`.
@@ -193,7 +193,7 @@ returns the error. The already-connected peer is unaffected. After the connected
 peer's pipe dies (its `readLoop` removes it from `pipeSet`), the next call to
 `exclusivePeer` will see `len(pipes) == 0` and accept the new peer.
 
-`PAIR.Send` uses `sendWaitPipe`; `PAIR.Recv` uses `recvAny` — identical to
+`PAIR.Send` uses `sendToAny`; `PAIR.Recv` uses `recvAny` — identical to
 DEALER. No additional state.
 
 ### 4.3 Socket-Type compatibility table (additions to `base.go`)
@@ -304,5 +304,5 @@ Security mechanisms: NULL only (consistent with F5a/F5b interop scope).
 
 | # | Question | Default if not resolved |
 |---|----------|------------------------|
-| 9.1 | Should `PUSH.Send` with peers present but all pipes temporarily full block indefinitely or use a configurable timeout? | Block indefinitely (same as `sendWaitPipe`). HWM is F6. |
+| 9.1 | Should `PUSH.Send` with peers present but all pipes temporarily full block indefinitely or use a configurable timeout? | Block until any peer has room or the context is done; a peer with a full queue is passed over. |
 | 9.2 | Should `ErrPairAlreadyConnected` be propagated to the connecting side (via ERROR command) or just close the raw connection? | Close without ERROR command — simpler; libzmq does the same. |
