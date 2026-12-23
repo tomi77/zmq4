@@ -71,7 +71,8 @@ const (
     // EventAccepted is emitted when a raw incoming connection is accepted,
     // before the ZMTP handshake starts.
     EventAccepted
-    // EventAcceptFailed is emitted when the accept loop encounters an error.
+    // EventAcceptFailed is emitted when accepting a connection fails. The
+    // listener tries again after a delay, so it can repeat.
     EventAcceptFailed
     // EventConnected is emitted after transport.Dial succeeds, before the
     // ZMTP handshake starts.
@@ -156,7 +157,7 @@ Zero overhead when `monitorCh == nil` (single nil-pointer check, inlineable).
 |-----------|-----------|---------------|----------------|
 | `bind()` | listener opened | `EventListening` | argument `endpoint` |
 | `bind()` | listener error | `EventBindFailed` + `Err` | argument `endpoint` |
-| `acceptLoop()` | `ln.Accept()` error | `EventAcceptFailed` + `Err` | `ln.Addr().String()` |
+| `acceptLoop()` | `ln.Accept()` error (retried unless the listener is closed) | `EventAcceptFailed` + `Err` | `ln.Addr().String()` |
 | `doServerHandshake()` | before handshake | `EventAccepted` | `raw.RemoteAddr().String()` |
 | `doServerHandshake()` | handshake OK | `EventHandshakeSucceeded` | `raw.RemoteAddr().String()` |
 | `doServerHandshake()` | handshake error | `EventHandshakeFailed` + `Err` | `raw.RemoteAddr().String()` |

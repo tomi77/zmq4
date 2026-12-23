@@ -2,6 +2,7 @@ package zmq4
 
 import (
 	"context"
+	"errors"
 	"net"
 	"reflect"
 	"sync"
@@ -182,20 +183,40 @@ func (sb *socketBase) bind(ctx context.Context, endpoint, socketType string) err
 	return nil
 }
 
+// The delay before Accept is tried again after a failure, doubling up to the
+// maximum for as long as it goes on failing.
+const (
+	acceptRetryMin = 5 * time.Millisecond
+	acceptRetryMax = time.Second
+)
+
 func (sb *socketBase) acceptLoop(ln net.Listener, socketType string) {
 	defer sb.wg.Done()
 	defer ln.Close()
+	var delay time.Duration
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-sb.closeCh:
 				// Normal shutdown — listener was closed by close(); no event.
+				return
 			default:
-				sb.emit(SocketEvent{Type: EventAcceptFailed, Endpoint: ln.Addr().String(), Err: err})
 			}
-			return
+			sb.emit(SocketEvent{Type: EventAcceptFailed, Endpoint: ln.Addr().String(), Err: err})
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Anything else, such as running out of descriptors, may pass.
+			delay = min(max(2*delay, acceptRetryMin), acceptRetryMax)
+			select {
+			case <-time.After(delay):
+				continue
+			case <-sb.closeCh:
+				return
+			}
 		}
+		delay = 0
 		sb.wg.Add(1)
 		go sb.doServerHandshake(raw, socketType)
 	}
@@ -248,6 +269,8 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 	ep := sb.newEndpoint(endpoint, socketType)
 	l, err := sb.addConn(c, socketType, ep)
 	if err != nil {
+		// The accepting side of an inproc pair may be waiting for our pipe.
+		signalInprocNoPipe(c)
 		c.Close()
 		return err
 	}
