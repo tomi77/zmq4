@@ -16,7 +16,15 @@ type pubPipe struct {
 	conn  *conn.Conn
 	outCh chan Message
 
-	*topicFilter // what the peer subscribed to
+	*topicFilter // what the peer subscribed to on this connection
+
+	// inherited is what it had subscribed to on the connection before, which
+	// counts until this one ends; nil if there was none. heard says that this
+	// connection has subscribed to anything, and only subReader uses it.
+	inherited *topicFilter
+	heard     bool
+	// handOver leaves a filter for the next connection.
+	handOver func(*topicFilter)
 
 	wg         sync.WaitGroup
 	lost       chan struct{} // closed by subReader first; stops writer
@@ -42,6 +50,23 @@ type pubPipe struct {
 
 	down    atomic.Bool
 	closeCh <-chan struct{}
+}
+
+// matches, addSub and removeSub take both filters into account.
+func (pp *pubPipe) matches(topic []byte) bool {
+	return pp.topicFilter.matches(topic) || pp.inherited != nil && pp.inherited.matches(topic)
+}
+
+func (pp *pubPipe) addSub(prefix []byte) {
+	pp.heard = true
+	pp.topicFilter.addSub(prefix)
+}
+
+func (pp *pubPipe) removeSub(prefix []byte) {
+	pp.topicFilter.removeSub(prefix)
+	if pp.inherited != nil {
+		pp.inherited.removeSub(prefix)
+	}
 }
 
 func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
@@ -71,6 +96,14 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 		}
 		pp.cancelAll()
 		if pp.retain {
+			// A peer that has subscribed has said what it wants. One that has
+			// not leaves what there was before.
+			if pp.heard {
+				if pp.inherited != nil {
+					pp.inherited.clear()
+				}
+				pp.handOver(pp.topicFilter)
+			}
 			select {
 			case <-pp.closeCh:
 			default:
@@ -260,11 +293,16 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 		case !pp.retain:
 			ep.pubOut, ep.pubFilter = nil, nil
 		case ep.pubOut != nil:
-			// As in libzmq the subscriptions add up over the connections: until
-			// the peer has repeated them, its messages would be lost otherwise.
-			pp.outCh, pp.topicFilter = ep.pubOut, ep.pubFilter
+			// Until the peer has repeated its subscriptions, its messages would
+			// be lost without the ones it had.
+			pp.outCh, pp.inherited = ep.pubOut, ep.pubFilter
 		default:
 			ep.pubOut, ep.pubFilter = pp.outCh, pp.topicFilter
+		}
+		pp.handOver = func(f *topicFilter) {
+			sb.pipes.mu.Lock()
+			defer sb.pipes.mu.Unlock()
+			ep.pubFilter = f
 		}
 		sb.pipes.mu.Unlock()
 	}

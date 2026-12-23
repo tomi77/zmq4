@@ -55,11 +55,10 @@ func (s *XSUB) Unsubscribe(topic string) error {
 // sent again after a reconnect. A cancel is forwarded only once it has matched
 // every subscribe to its topic, and never without a subscribe.
 //
-// Send waits while a peer's queue is full, whatever [WithSndHWMPolicy] says, and
-// while another change to the subscriptions does. If ctx ends first it returns
-// ctx.Err(); peers that had room have the frame queued nonetheless. The change
-// is not counted then, so send it again: a cancel of a subscribe that failed this
-// way is not forwarded.
+// The frame is queued for every peer or for none. While one peer's queue is
+// full, Send waits, whatever [WithSndHWMPolicy] says, and so it does while
+// another change to the subscriptions is waiting. If ctx ends first, Send
+// returns ctx.Err() and nothing has changed.
 func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	select {
 	case <-s.base.closeCh:
@@ -78,44 +77,82 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	defer s.state.release()
 
 	body := append([]byte(nil), msg[0]...) // copy caller's frame
-	// Record a subscription and pick the pipes in one step, so that each pipe
-	// gets it either here or in its replay.
-	var undo func([]byte) bool
-	forward := true
-	s.state.mu.Lock()
+	var op byte = 0xFF                     // neither: forwarded and not recorded
 	if len(body) > 0 {
-		switch body[0] {
-		case opSubscribe:
-			s.state.add(body[1:])
-			undo = s.state.remove
-		case opCancel:
-			forward = s.state.remove(body[1:])
-			undo = s.state.add // only used if forwarded
-		}
+		op = body[0]
 	}
-	var pipes []*pipe
-	if forward {
-		pipes = s.base.pipes.all()
-	}
-	s.state.mu.Unlock()
 
-	pm := pipeMsg{body: Message{body}}
-	var err error
-	for _, p := range pipes {
-		switch p.send(pm, s.base.closeCh, ctx.Done()) {
-		case sendRefused:
-			return ErrClosed
-		case sendCancelled:
-			err = ctx.Err()
-		}
-	}
-	// Take the record back, so that a retry is forwarded again.
-	if err != nil && undo != nil {
+	// A cancel that leaves the topic subscribed, or that matches nothing, is not
+	// forwarded.
+	if op == opCancel {
 		s.state.mu.Lock()
-		undo(body[1:])
+		if s.state.subs[string(body[1:])] != 1 {
+			s.state.remove(body[1:])
+			s.state.mu.Unlock()
+			return nil
+		}
 		s.state.mu.Unlock()
 	}
-	return err
+
+	// Record the change and pick the pipes in one step, so that each pipe gets
+	// it either here or in its replay, and only when all of them have room. Only
+	// holders of sending queue on them, so the room stays.
+	signal := &s.base.pipes.room
+	signal.waiting.Add(1)
+	defer signal.waiting.Add(-1)
+	var pipes []*pipe
+	for {
+		room := signal.wait()
+		s.state.mu.Lock()
+		pipes = s.base.pipes.all()
+		full := fullPipe(pipes)
+		if full == nil {
+			switch op {
+			case opSubscribe:
+				s.state.add(body[1:])
+			case opCancel:
+				s.state.remove(body[1:])
+			}
+			s.state.mu.Unlock()
+			break
+		}
+		s.state.mu.Unlock()
+		select {
+		case <-room:
+		case <-full.done:
+		case <-full.broken:
+		case <-s.base.closeCh:
+			return ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	pm := pipeMsg{body: Message{body}}
+	for _, p := range pipes {
+		if p.trySend(pm, s.base.closeCh) == sendRefused {
+			return ErrClosed
+		}
+	}
+	return nil
+}
+
+// fullPipe returns a pipe with a live connection and no room in its queue, or
+// nil. A lost connection is passed over: the next one gets a replay.
+func fullPipe(pipes []*pipe) *pipe {
+	for _, p := range pipes {
+		select {
+		case <-p.done:
+			continue
+		case <-p.broken:
+			continue
+		default:
+		}
+		if len(p.outCh) == cap(p.outCh) {
+			return p
+		}
+	}
+	return nil
 }
 
 // Recv fair-queues data messages from all connected peers.

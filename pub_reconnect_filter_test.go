@@ -169,3 +169,27 @@ func TestPublisherKeepsWhatIsSentAfterDisconnect(t *testing.T) {
 		xpub.Close()
 	}
 }
+
+// XPUB tells of the subscription of every connection, although its filter still
+// holds it from the one before.
+func TestXPUBReportsResubscriptionAfterReconnect(t *testing.T) {
+	ctx := psCtx(t)
+	ep, accept := listenAsSUB(t)
+	xpub := zmq4.NewXPUB(fastReconnect)
+	c := connectToRaw(t, xpub, ep, accept)
+	for round := range 3 {
+		writeCommand(t, c, wire.SubscribeCommandName, "a")
+		for _, want := range []string{"\x01a", "\x00a"} {
+			m, err := xpub.Recv(ctx)
+			if err != nil || string(m[0]) != want {
+				t.Fatalf("round %d: Recv = %q, %v; want %q", round, m, err, want)
+			}
+			if want == "\x01a" {
+				c.Close()
+			}
+		}
+		if c = accept(); c == nil {
+			t.FailNow()
+		}
+	}
+}

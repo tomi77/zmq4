@@ -327,8 +327,11 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 //
 // PUB and XPUB go on filtering by what a lost peer had subscribed to, also on the
 // next connection, so that nothing is missed until the peer has subscribed
-// again. What it no longer wants is sent to it until it cancels that; SUB
-// filters it out, XSUB does not.
+// again. What it no longer wants is sent to it until it cancels that or the
+// connection ends; SUB filters it out, XSUB does not. It does not pile up: a
+// connection that has subscribed to anything leaves only its own subscriptions
+// for the one after it. So if a connection breaks before the peer has repeated
+// all of them, the rest are not covered on the next.
 //
 // A ROUTER or PAIR server can turn a new connection away, for example while it
 // still holds the old one. So after reconnecting to one, the queue is sent only

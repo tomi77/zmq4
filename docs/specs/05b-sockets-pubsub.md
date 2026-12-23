@@ -657,8 +657,10 @@ pipe, not only the ones described here.
   list of §4.1, on the publisher and in `SUB`. Adding one no longer copies the
   rest, and a lookup costs as much as the topic is long. Lookups take no lock.
 - **Reconnect.** On a publisher that connects, the filter belongs to the endpoint,
-  like its queue. Subscriptions therefore add up over the connections, as in
-  libzmq, and only a cancel removes one. What `XPUB.Recv` reports is still per
+  like its queue: a new connection starts with what the one before it had
+  subscribed to, in addition to its own, so nothing is missed until the peer has
+  subscribed again. Unlike libzmq they do not add up further: a connection that
+  has subscribed to anything leaves only its own subscriptions for the next. What `XPUB.Recv` reports is still per
   connection: a cancel for each topic when it ends, and new subscribes on the next.
 - **End of a connection.** The writer stops before the loss is reported by
   `EventDisconnected` or `XPUB.Recv`, so what is sent after that stays queued.
@@ -668,6 +670,9 @@ pipe, not only the ones described here.
 - **Order.** `XSUB.Send` takes its turn with `Subscribe` and `Unsubscribe`: a change
   is queued for every peer before the next one is recorded. The wait for that
   ends with the context.
+- **All or nothing.** `XSUB.Send` waits until every live peer has room before it
+  records the change and queues the frame. A send that ends with its context has
+  told no peer, so there is nothing that a later cancel would fail to reach.
 - **`SUB.Recv`** checks a message against the subscriptions again, as those may have
   changed since it was queued. For the same reason a `Poller` takes messages off
   the queues of a `SUB` until it finds one that is wanted, which it keeps for

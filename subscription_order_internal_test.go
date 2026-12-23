@@ -29,12 +29,7 @@ func TestXSUBChangesReachPeersInOrder(t *testing.T) {
 
 			done := make(chan error, 2)
 			go func() { done <- s.Send(ctx, NewStringMsg("\x00a")) }()
-			for held := 1; held != 0; {
-				time.Sleep(time.Millisecond)
-				s.state.mu.Lock()
-				held = s.state.subs["a"]
-				s.state.mu.Unlock()
-			}
+			time.Sleep(20 * time.Millisecond) // the cancel is waiting
 			s.base.pipes.remove(full)
 			go func() { done <- subscribe(s) }()
 			time.Sleep(50 * time.Millisecond)

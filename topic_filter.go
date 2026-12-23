@@ -41,6 +41,12 @@ func (f *topicFilter) removeSub(prefix []byte) {
 	f.root.Store(root)
 }
 
+func (f *topicFilter) clear() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.root.Store(&topicNode{})
+}
+
 // topicNode is a node of a radix tree. Nodes never change: with and without
 // copy those on the path to the change and share the rest.
 type topicNode struct {

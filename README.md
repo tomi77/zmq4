@@ -111,7 +111,8 @@ for that peer. The other sending sockets make `Send` wait until there is room, t
 or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
 `PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. `SUB`
 and `XSUB` (`XSUB.Send` included) always wait too: they send only subscriptions,
-which are never dropped. Unlike
+which are never dropped. `XSUB.Send` queues its frame for every peer or for none,
+so one full queue delays it for all of them. Unlike
 `libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.
 
 A full receive queue stops reading from that peer, which pushes back on the
