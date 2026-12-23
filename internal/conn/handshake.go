@@ -462,7 +462,11 @@ func doHandshake(ctx context.Context, raw net.Conn,
 				}()
 			}
 		}
-		// 3. Drive the loop.
+		// 3. Drive the loop. It may write, and nothing may get ahead of the
+		// greeting.
+		if greetingDone != nil {
+			<-greetingDone
+		}
 		if err := runHandshakeLoop(ctx, raw, fw, mech, cfg); err != nil {
 			return err // readyWritten goroutine is unblocked by raw.Close() in the error path
 		}

@@ -34,8 +34,12 @@ type pubPipe struct {
 	// On an outgoing connection that is kept alive: the endpoint, and whether
 	// outCh and the filter outlive the connection. down marks a pipe that stays
 	// in the set only to go on queueing for the next one.
-	ep      *endpoint
-	retain  bool
+	ep     *endpoint
+	retain bool
+	// lossReported says that the loss was reported, claimed that close() reports
+	// the end instead; both guarded by socketBase.pipes.mu.
+	lossReported, claimed bool
+
 	down    atomic.Bool
 	closeCh <-chan struct{}
 }
@@ -245,7 +249,7 @@ func (ps *pubPipeSet) add(pp *pubPipe) {
 func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSet, subNotify chan<- Message) (link, error) {
 	declineInproc(c)
 	pp := newPubPipe(c, subNotify, sb.cfg.sndHWM)
-	pp.onDisconnect = sb.publisherPeerLeft
+	pp.onDisconnect = func(addr string) { sb.publisherPeerLeft(pp, addr) }
 	pp.closeCh = sb.closeCh
 	pp.subReady = sb.inboxReady
 	if ep != nil {
@@ -266,7 +270,11 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 	}
 	pp.wg.Add(2)
 	ps.add(pp)
-	go pp.subReader(ps)
+	sb.pipes.readers.Add(1)
+	go func() {
+		defer sb.pipes.readers.Done()
+		pp.subReader(ps)
+	}()
 	go pp.writer(sb.closeCh, sb.abortCh)
 	return link{ended: pp.done, writerDone: pp.writerDone}, nil
 }
@@ -313,11 +321,14 @@ func NewPUB(opts ...Option) *PUB {
 	return s
 }
 
-// publisherPeerLeft reports a subscriber that left while the socket is open.
-func (sb *socketBase) publisherPeerLeft(addr string) {
-	select {
-	case <-sb.closeCh:
-	default:
+// publisherPeerLeft reports a subscriber that left, unless a closing socket
+// reports it as EventClosed.
+func (sb *socketBase) publisherPeerLeft(pp *pubPipe, addr string) {
+	sb.pipes.mu.Lock()
+	claimed := pp.claimed
+	pp.lossReported = !claimed
+	sb.pipes.mu.Unlock()
+	if !claimed {
 		sb.emitDisconnected(addr)
 	}
 }
@@ -328,7 +339,11 @@ func (sb *socketBase) closePublisherPipes(ps *pubPipeSet) {
 		sb.awaitWriter(pp.writerDone)
 	}
 	for _, pp := range pipes {
-		if !pp.down.Load() {
+		sb.pipes.mu.Lock()
+		pp.claimed = !pp.lossReported
+		claimed := pp.claimed
+		sb.pipes.mu.Unlock()
+		if claimed {
 			sb.emit(SocketEvent{Type: EventClosed, Endpoint: pp.conn.RemoteAddr().String()})
 		}
 		pp.conn.Close()

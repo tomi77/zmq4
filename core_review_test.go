@@ -290,3 +290,49 @@ func TestFinalEventForPeerLostWhileLingering(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalEventForSubscriberLostWhileLingering(t *testing.T) {
+	for name, newPub := range map[string]func(...zmq4.Option) msgSocket{
+		"PUB":  func(o ...zmq4.Option) msgSocket { return zmq4.NewPUB(o...) },
+		"XPUB": func(o ...zmq4.Option) msgSocket { return zmq4.NewXPUB(o...) },
+	} {
+		for _, side := range []string{"bind", "connect"} {
+			t.Run(name+"/"+side, func(t *testing.T) {
+				ep := freeEndpoint(t)
+				events := make(chan zmq4.SocketEvent, 100)
+				pub := newPub(zmq4.WithMonitor(events), zmq4.WithLinger(time.Second), zmq4.WithSndHWM(100))
+				sub := zmq4.NewSUB(zmq4.WithRcvHWM(1), zmq4.WithReconnect(0, 0))
+				if err := sub.Subscribe(""); err != nil {
+					t.Fatal(err)
+				}
+				if side == "bind" {
+					bindAt(t, pub, ep)
+					connectTo(t, sub, ep)
+				} else {
+					bindAt(t, sub, ep)
+					connectTo(t, pub, ep)
+				}
+				time.Sleep(100 * time.Millisecond)
+				for range 20 {
+					if err := pub.Send(psCtx(t), zmq4.Message{make([]byte, 1<<20)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				done := make(chan struct{})
+				go func() { pub.Close(); close(done) }()
+				time.Sleep(200 * time.Millisecond)
+				sub.Close()
+				<-done
+				final := 0
+				for ev := range events {
+					if ev.Type == zmq4.EventDisconnected || ev.Type == zmq4.EventClosed {
+						final++
+					}
+				}
+				if final != 1 {
+					t.Fatalf("%d final events, want 1", final)
+				}
+			})
+		}
+	}
+}
