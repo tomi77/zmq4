@@ -374,19 +374,28 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			if err != nil {
 				return fmt.Errorf("%w: mech.Start: %v", ErrHandshakeFail, err)
 			}
-			body, err := wire.EncodeCommand(startCmd)
-			if err != nil {
-				return fmt.Errorf("%w: encode Start: %v", ErrHandshakeFail, err)
-			}
-			ch := make(chan struct{})
-			readyWritten = ch
-			go func() {
-				defer close(ch)
+			// The zero Command means the mechanism sends nothing until it
+			// has heard from the peer.
+			if startCmd.Name == "" {
 				if greetingDone != nil {
+					// Nothing else may write before the greeting is out.
 					<-greetingDone
 				}
-				_ = wire.NewFrameWriter(raw).WriteFrame(wire.Frame{Kind: wire.FrameCommand, Body: body})
-			}()
+			} else {
+				body, err := wire.EncodeCommand(startCmd)
+				if err != nil {
+					return fmt.Errorf("%w: encode Start: %v", ErrHandshakeFail, err)
+				}
+				ch := make(chan struct{})
+				readyWritten = ch
+				go func() {
+					defer close(ch)
+					if greetingDone != nil {
+						<-greetingDone
+					}
+					_ = wire.NewFrameWriter(raw).WriteFrame(wire.Frame{Kind: wire.FrameCommand, Body: body})
+				}()
+			}
 		}
 		// 3. Drive the loop.
 		if err := runHandshakeLoop(raw, fw, mech, cfg); err != nil {

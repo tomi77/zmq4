@@ -23,6 +23,7 @@ type State struct {
 	domain   string
 	peerAddr string
 	zapMeta  wire.Metadata
+	ready    wire.Command // held back until ZAP has accepted the peer
 }
 
 // New constructs a State that will advertise localMetadata in our
@@ -48,6 +49,10 @@ func (s *State) Done() bool { return s.received && !s.failed }
 
 // Start produces the initial outbound READY. It must be called exactly
 // once, before any Receive call.
+//
+// With ZAP configured it returns the zero Command, meaning there is nothing to
+// send yet: a peer takes READY to mean it was let in, so Receive returns it once
+// ZAP has accepted the peer.
 func (s *State) Start() (wire.Command, error) {
 	if s.failed {
 		return wire.Command{}, ErrAlreadyFailed
@@ -62,6 +67,10 @@ func (s *State) Start() (wire.Command, error) {
 		return wire.Command{}, fmt.Errorf("null: encode READY: %w", err)
 	}
 	s.started = true
+	if s.zap != nil {
+		s.ready = cmd
+		return wire.Command{}, nil
+	}
 	return cmd, nil
 }
 
@@ -95,9 +104,10 @@ func (s *State) Receive(cmd wire.Command) (out *wire.Command, done bool, err err
 				return s.failZAPDenied(code)
 			}
 			s.zapMeta = zapMeta
+			out = &s.ready
 		}
 		s.received = true
-		return nil, true, nil
+		return out, true, nil
 	case wire.ErrorCommandName:
 		s.failed = true
 		ec, perr := wire.ParseError(cmd)
