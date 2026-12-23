@@ -325,6 +325,11 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // written
 // can be lost.
 //
+// PUB and XPUB go on filtering by what a lost peer had subscribed to, also on the
+// next connection, so that nothing is missed until the peer has subscribed
+// again. What it no longer wants is sent to it until it cancels that; SUB
+// filters it out, XSUB does not.
+//
 // A ROUTER or PAIR server can turn a new connection away, for example while it
 // still holds the old one. So after reconnecting to one, the queue is sent only
 // once the server has answered a PING, or after the handshake timeout for a
@@ -371,7 +376,8 @@ func WithRcvHWM(n int) Option {
 }
 
 // WithSndHWMPolicy overrides the default overflow policy for this socket type.
-// PUB and XPUB always drop, and REQ always waits.
+// PUB and XPUB always drop, and REQ always waits. So do SUB and XSUB, with
+// XSUB.Send: all they send is subscriptions, and those are never dropped.
 func WithSndHWMPolicy(p OverflowPolicy) Option {
 	return func(cfg *socketConfig) { cfg.sndOverflow = p }
 }

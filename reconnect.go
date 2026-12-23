@@ -28,7 +28,10 @@ type endpoint struct {
 	outReady chan struct{}
 	identity []byte // the peer's identity on the last connection
 	explicit bool   // whether the peer chose it
-	pubOut   chan Message
+
+	// The same for a publisher: its queue and what it is filtered by.
+	pubOut    chan Message
+	pubFilter *topicFilter
 }
 
 // link is one connection of an endpoint. Both fields are nil if there is

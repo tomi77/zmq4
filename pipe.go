@@ -864,6 +864,13 @@ func (ps *pipeSet) changed() {
 	ps.added = make(chan struct{})
 }
 
+// wake is changed for callers that do not hold ps.mu.
+func (ps *pipeSet) wake() {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.changed()
+}
+
 // unpark drops the parked entry of ep, releasing the senders waiting on it.
 // ps.mu must be held.
 func (ps *pipeSet) unpark(ep *endpoint) {

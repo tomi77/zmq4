@@ -42,6 +42,7 @@ func (s *XSUB) Subscribe(topic string) error {
 }
 
 // Unsubscribe decrements ref count and queues an unsubscribe frame when zero.
+// Does nothing if topic is not subscribed.
 func (s *XSUB) Unsubscribe(topic string) error {
 	return s.base.changeSubscription(s.state, opCancel, topic, s.state.remove)
 }
@@ -52,10 +53,13 @@ func (s *XSUB) Unsubscribe(topic string) error {
 //
 // Subscriptions sent this way are counted like those of Subscribe, and are
 // sent again after a reconnect. A cancel is forwarded only once it has matched
-// every subscribe to its topic.
+// every subscribe to its topic, and never without a subscribe.
 //
-// Send waits while a peer's queue is full. If ctx ends first it returns
-// ctx.Err(); peers that had room have the frame queued nonetheless.
+// Send waits while a peer's queue is full, whatever [WithSndHWMPolicy] says, and
+// while another change to the subscriptions does. If ctx ends first it returns
+// ctx.Err(); peers that had room have the frame queued nonetheless. The change
+// is not counted then, so send it again: a cancel of a subscribe that failed this
+// way is not forwarded.
 func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	select {
 	case <-s.base.closeCh:
@@ -65,6 +69,14 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	if len(msg) == 0 {
 		return nil
 	}
+	switch s.state.acquire(s.base.closeCh, ctx.Done()) {
+	case sendRefused:
+		return ErrClosed
+	case sendCancelled:
+		return ctx.Err()
+	}
+	defer s.state.release()
+
 	body := append([]byte(nil), msg[0]...) // copy caller's frame
 	// Record a subscription and pick the pipes in one step, so that each pipe
 	// gets it either here or in its replay.
@@ -77,11 +89,8 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 			s.state.add(body[1:])
 			undo = s.state.remove
 		case opCancel:
-			_, had := s.state.subs[string(body[1:])]
 			forward = s.state.remove(body[1:])
-			if forward && had {
-				undo = s.state.add
-			}
+			undo = s.state.add // only used if forwarded
 		}
 	}
 	var pipes []*pipe

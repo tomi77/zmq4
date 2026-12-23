@@ -143,6 +143,10 @@ func phase1(items []pollEntry) []Event {
 			if pp := item.base.replyPipe(); pp != nil && !item.base.closed() && (len(pp.inCh) > 0 || pp.inChClosed.Load()) {
 				got |= POLLIN
 			}
+		} else if item.events&POLLIN != 0 && item.base.readable != nil {
+			if item.base.readable() {
+				got |= POLLIN
+			}
 		} else if item.events&POLLIN != 0 {
 			if item.base.pipes.departedReadable() || len(item.base.inbox) > 0 {
 				got |= POLLIN

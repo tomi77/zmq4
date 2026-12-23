@@ -109,16 +109,9 @@ func TestXPUBReportsCancelOnDisconnect(t *testing.T) {
 func TestXPUBReportsOnlyChanges(t *testing.T) {
 	ep := freeEndpoint(t)
 	x := boundXPUB(t, ep)
-	s := zmq4.NewXSUB()
-	defer s.Close()
-	ctx := notifyCtx(t, 5*time.Second)
-	if err := s.Connect(ctx, ep); err != nil {
-		t.Fatal(err)
-	}
+	c := rawPeer(t, ep, "XSUB") // our own sockets do not send stray cancels
 	for _, frame := range []string{"\x00never", "\x01a", "\x01a", "\x00other"} {
-		if err := s.Send(ctx, zmq4.NewStringMsg(frame)); err != nil {
-			t.Fatal(err)
-		}
+		write(t, c, frame)
 	}
 	if got := fmt.Sprintf("%q", notifications(x)); got != `["\x01a"]` {
 		t.Fatalf("got %s", got)
@@ -243,14 +236,7 @@ func TestProxyIgnoresCancelWithoutSubscribe(t *testing.T) {
 	if got := fmt.Sprintf("%q", notifications(publisher)); got != `["\x01a"]` {
 		t.Fatalf("subscribe: %s", got)
 	}
-	stray := zmq4.NewXSUB()
-	defer stray.Close()
-	if err := stray.Connect(notifyCtx(t, 5*time.Second), front); err != nil {
-		t.Fatal(err)
-	}
-	if err := stray.Send(notifyCtx(t, time.Second), zmq4.Message{[]byte("\x00a")}); err != nil {
-		t.Fatal(err)
-	}
+	write(t, rawPeer(t, front, "XSUB"), "\x00a")
 	if got := notifications(publisher); len(got) != 0 {
 		t.Fatalf("after the stray cancel: %q", got)
 	}

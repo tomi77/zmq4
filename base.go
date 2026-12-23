@@ -110,6 +110,9 @@ type socketBase struct {
 	retain bool
 	// replyPipe, if set, returns the only pipe Recv reads from, or nil.
 	replyPipe func() *pipe
+	// readable, if set, tells a Poller whether Recv has something to return, on
+	// a socket where a queued message does not have to be that.
+	readable func() bool
 
 	// uniqueIdentity says that peers are addressed by identity, so no two may
 	// share one. identityMu makes checking and adding a peer one step.
