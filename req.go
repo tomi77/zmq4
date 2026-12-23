@@ -65,7 +65,8 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 }
 
 // Recv waits for a reply on the active pipe, strips the delimiter.
-// Returns ErrState if not in "sent" state. If ctx is done first, the request
+// Returns ErrState if not in "sent" state, or while Send is still waiting for a
+// peer to take the request. If ctx is done first, the request
 // stays pending and Recv may be called again.
 func (s *REQ) Recv(ctx context.Context) (Message, error) {
 	s.mu.Lock()
@@ -75,6 +76,9 @@ func (s *REQ) Recv(ctx context.Context) (Message, error) {
 	}
 	p := s.activePipe
 	s.mu.Unlock()
+	if p == nil {
+		return nil, fmt.Errorf("%w: REQ is still sending", ErrState)
+	}
 
 	var raw Message
 	select {

@@ -303,12 +303,9 @@ func (s *ServerState) PeerPublicKey() PublicKey { return s.peerLongPub }
 // PeerMetadata returns the metadata the client sent in INITIATE, merged with
 // any ZAP reply metadata. Valid only after Receive returned done=true.
 // The returned slice is owned by the State; callers MUST NOT mutate it.
+// Where both name a property, see seccommon.MergeZAPMetadata.
 func (s *ServerState) PeerMetadata() wire.Metadata {
-	if len(s.zapMeta) == 0 {
-		return s.peer
-	}
-	merged := seccommon.CloneMetadata(s.peer)
-	return append(merged, s.zapMeta...)
+	return seccommon.MergeZAPMetadata(s.peer, s.zapMeta)
 }
 
 // Wrap encapsulates an outgoing frame as MESSAGE under

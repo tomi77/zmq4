@@ -2,6 +2,7 @@ package conn
 
 import (
 	"context"
+	"math"
 	"net"
 	"runtime"
 	"testing"
@@ -146,5 +147,16 @@ func TestPINGAnsweredUnderCURVE(t *testing.T) {
 	}
 	if want := commandFrame(t, "PONG", "ctx"); string(f.Body) != string(want.Body) {
 		t.Fatalf("got %+v, want PONG with the PING's context", f)
+	}
+}
+
+func TestHugeFrameClaimIsAnError(t *testing.T) {
+	c, peer := nullPair(t, WithMaxFrameBodySize(math.MaxInt64))
+	go func() {
+		peer.Write([]byte{0x02, 0x40, 0, 0, 0, 0, 0, 0, 0}) // claims 1<<62 bytes
+		peer.Close()
+	}()
+	if _, err := c.ReadFrame(); err == nil {
+		t.Fatal("no error")
 	}
 }
