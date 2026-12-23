@@ -103,9 +103,13 @@ type socketBase struct {
 	closeCh   chan struct{}
 	closeOnce sync.Once
 	// abortCh is closed when a closing socket gives up on unsent messages.
-	abortCh     chan struct{}
-	abortOnce   sync.Once
-	wg          sync.WaitGroup // tracks acceptor + handshake goroutines
+	abortCh   chan struct{}
+	abortOnce sync.Once
+	// wg tracks acceptor, handshake and Connect goroutines. closeCh is closed
+	// with closeMu held, and wg is added to from outside them only with it held
+	// and closeCh open, so nothing starts once close is waiting.
+	wg          sync.WaitGroup
+	closeMu     sync.Mutex
 	listeners   []net.Listener
 	listenersMu sync.Mutex
 
@@ -169,6 +173,13 @@ func (sb *socketBase) emit(ev SocketEvent) {
 // bind opens a listener on endpoint and launches a background acceptor
 // goroutine. Non-blocking after the listener is established.
 func (sb *socketBase) bind(ctx context.Context, endpoint, socketType string) error {
+	// Held across Listen: a listener on a closed socket would take in the
+	// inproc dials that are waiting for its name.
+	sb.closeMu.Lock()
+	defer sb.closeMu.Unlock()
+	if sb.closed() {
+		return ErrClosed
+	}
 	ln, err := transport.Listen(ctx, endpoint)
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventBindFailed, Endpoint: endpoint, Err: err})
@@ -262,7 +273,34 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 // pipe. Blocking — returns after handshake succeeds or fails. A connection made
 // this way is re-established when it is lost.
 func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) error {
+	sb.closeMu.Lock()
+	if sb.closed() {
+		sb.closeMu.Unlock()
+		return ErrClosed
+	}
+	// close waits for us, so a pipe we add is one it gets to close.
+	sb.wg.Add(1)
+	sb.closeMu.Unlock()
+	defer sb.wg.Done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-sb.closeCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
 	c, err := sb.dial(ctx, endpoint, socketType)
+	if sb.closed() {
+		if err == nil {
+			signalInprocNoPipe(c)
+			c.Close()
+		}
+		return ErrClosed
+	}
 	if err != nil {
 		return err
 	}
@@ -384,7 +422,9 @@ func (sb *socketBase) close() {
 		if sb.cfg.linger == 0 {
 			sb.abort()
 		}
+		sb.closeMu.Lock()
 		close(sb.closeCh)
+		sb.closeMu.Unlock()
 		if sb.cfg.linger > 0 {
 			defer time.AfterFunc(sb.cfg.linger, sb.abort).Stop()
 		}
@@ -393,7 +433,7 @@ func (sb *socketBase) close() {
 			ln.Close()
 		}
 		sb.listenersMu.Unlock()
-		// Wait for all acceptor and handshake goroutines to finish. After
+		// Wait for all acceptor, handshake and Connect goroutines to finish. After
 		// this point no new pipes will be added to the pipeSet, so the
 		// snapshot below is authoritative. ReadLoops are not tracked by sb.wg
 		// and are still blocked on ReadFrame — the pipes remain in pipeSet.

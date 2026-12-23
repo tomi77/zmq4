@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/tomi77/zmq4"
 )
@@ -24,7 +25,8 @@ func main() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b := zmq4.NewPAIR(zmq4.WithNULL())
+		// Linger, so that Close sends the reply before dropping the connection.
+		b := zmq4.NewPAIR(zmq4.WithNULL(), zmq4.WithLinger(time.Second))
 		if err := b.Connect(ctx, ep); err != nil {
 			return
 		}
