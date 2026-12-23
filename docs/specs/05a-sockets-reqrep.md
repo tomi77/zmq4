@@ -131,7 +131,9 @@ options panics at construction time.
 
 Bind-side and Connect-side security options are checked at use time:
 `WithPLAINServer` on a socket that only ever calls `Connect` returns
-`ErrSecurityMismatch` at the first `Connect` call. This is not a
+`ErrSecurityMismatch` at the first `Connect` call, and `Bind` returns it for
+a client-side option. `Bind` also fails for CURVE server options with a key
+missing. This is not a
 compile-time error because the same socket may both Bind and Connect
 (legal in ZMTP for DEALER/ROUTER patterns).
 
@@ -398,7 +400,9 @@ type socketBase struct {
 ```
 
 `socketBase.bind(ctx, endpoint, socketType string)`:
-1. Calls `transport.Listen(ctx, endpoint)` → `net.Listener`.
+1. Builds a server mechanism to check the options; an error is returned, with
+   `EventBindFailed`. Then calls `transport.Listen(ctx, endpoint)` →
+   `net.Listener`.
 2. Launches acceptor goroutine (`sb.wg.Add(1)`). Returns immediately
    after listener is open (non-blocking).
 3. Acceptor loop:

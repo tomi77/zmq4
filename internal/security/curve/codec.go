@@ -289,13 +289,19 @@ func encodeVouch(clientTransPub, serverLongPub PublicKey, vouchShared *SharedKey
 // public (which it has just learned from INITIATE) and its own
 // transient secret s'. Returns the inner (C', S) that must match the
 // values the server already knows; failure to match indicates an
-// impersonation attempt and returns ErrBoxOpen.
+// impersonation attempt and returns ErrBoxOpen. A low-order client key
+// would open without any secret, and returns ErrLowOrderKey.
 func openVouch(v vouch, clientLongPub PublicKey, serverTransSec *SecretKey) (PublicKey, PublicKey, error) {
+	shared, err := agree(clientLongPub, serverTransSec) // s' × C
+	if err != nil {
+		return PublicKey{}, PublicKey{}, fmt.Errorf("%w: C", err)
+	}
+	defer shared.Zero()
 	var nacl [24]byte
 	copy(nacl[:8], vouchNoncePrefix[:])
 	copy(nacl[8:], v[:16])
 
-	plain, ok := box.Open(nil, v[16:], &nacl, (*[32]byte)(&clientLongPub), (*[32]byte)(serverTransSec))
+	plain, ok := box.OpenAfterPrecomputation(nil, v[16:], &nacl, (*[32]byte)(shared))
 	if !ok {
 		return PublicKey{}, PublicKey{}, fmt.Errorf("%w: vouch", ErrBoxOpen)
 	}

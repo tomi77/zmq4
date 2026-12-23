@@ -82,13 +82,13 @@ func TestPlainAuthRejectProperty(t *testing.T) {
 			return false
 		}
 		ec, perr := wire.ParseError(*out)
-		if perr != nil || ec.Reason != "denied" {
+		if perr != nil || ec.Reason != "400" {
 			t.Logf("ERROR reason = %q (parse err=%v)", ec.Reason, perr)
 			return false
 		}
 		// Client receives the ERROR.
 		_, _, err = client.Receive(*out)
-		if !errors.Is(err, ErrPeerError) || !strings.Contains(err.Error(), "denied") {
+		if !errors.Is(err, ErrPeerError) || !strings.Contains(err.Error(), "400") {
 			t.Logf("client.Receive(ERROR) = %v", err)
 			return false
 		}

@@ -167,6 +167,10 @@ func (sb *socketBase) bind(ctx context.Context, endpoint, socketType string) err
 	if sb.closed() {
 		return ErrClosed
 	}
+	if err := sb.cfg.checkServer(socketType); err != nil {
+		sb.emit(SocketEvent{Type: EventBindFailed, Endpoint: endpoint, Err: err})
+		return err
+	}
 	ln, err := transport.Listen(ctx, endpoint)
 	if err != nil {
 		sb.emit(SocketEvent{Type: EventBindFailed, Endpoint: endpoint, Err: err})
@@ -238,6 +242,7 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 
 	mech, err := sb.cfg.serverMechFactory(socketType)
 	if err != nil {
+		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: addr, Err: err})
 		raw.Close()
 		return
 	}

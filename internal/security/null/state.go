@@ -116,7 +116,7 @@ func (s *State) Receive(cmd wire.Command) (out *wire.Command, done bool, err err
 		if perr != nil {
 			return nil, false, fmt.Errorf("%w: malformed ERROR: %v", ErrPeerError, perr)
 		}
-		return nil, false, fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
+		return nil, false, fmt.Errorf("%w: %q", ErrPeerError, ec.Reason)
 	}
 	s.failed = true
 	return nil, false, fmt.Errorf("%w: %q", ErrUnexpectedCommand, cmd.Name)

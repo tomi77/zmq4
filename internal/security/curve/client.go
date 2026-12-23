@@ -124,8 +124,13 @@ func (c *ClientState) Start() (wire.Command, error) {
 	}
 	copy(c.transPub[:], transPubArr[:])
 	copy(c.transSec[:], transSecArr[:])
+	clear(transSecArr[:])
 
-	c.handshakeShared = precompute(c.serverPub, &c.transSec) // c' × S
+	c.handshakeShared, err = agree(c.serverPub, &c.transSec) // c' × S
+	if err != nil {
+		c.failed = true
+		return wire.Command{}, fmt.Errorf("%w: ServerKey", err)
+	}
 
 	hello, err := encodeHello(c.transPub, c.handshakeShared, c.sendNonce, c.rand)
 	if err != nil {
@@ -200,7 +205,12 @@ func (c *ClientState) handleWelcome(cmd wire.Command) (*wire.Command, bool, erro
 		c.failed = true
 		return nil, false, perr
 	}
-	c.afterReady = precompute(serverTransPub, &c.transSec) // c' × S'
+	afterReady, kErr := agree(serverTransPub, &c.transSec) // c' × S'
+	if kErr != nil {
+		c.failed = true
+		return nil, false, fmt.Errorf("%w: S'", kErr)
+	}
+	c.afterReady = afterReady
 
 	vouchShared := precompute(serverTransPub, c.ourLongSec) // c × S'
 	v, vErr := encodeVouch(c.transPub, c.serverPub, vouchShared, c.rand)
@@ -220,15 +230,14 @@ func (c *ClientState) handleWelcome(cmd wire.Command) (*wire.Command, bool, erro
 }
 
 // failPeerError marks the state failed and wraps the peer's ERROR
-// reason. Reason bytes are returned as-received; callers SHOULD treat
-// them as untrusted.
+// reason, quoted because the peer chose the bytes.
 func (c *ClientState) failPeerError(cmd wire.Command) error {
 	c.failed = true
 	ec, perr := wire.ParseError(cmd)
 	if perr != nil {
 		return fmt.Errorf("%w: malformed ERROR: %v", ErrPeerError, perr)
 	}
-	return fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
+	return fmt.Errorf("%w: %q", ErrPeerError, ec.Reason)
 }
 
 // Wrap encapsulates an outgoing frame as MESSAGE. See

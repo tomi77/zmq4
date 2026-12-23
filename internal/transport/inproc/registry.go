@@ -22,7 +22,7 @@ type inprocListener struct {
 	queue  []net.Conn
 	notify chan struct{} // cap 1; signalled on enqueue or on Close
 
-	closed    chan struct{}
+	closed    chan struct{} // closed under qmu
 	closeOnce sync.Once
 }
 
@@ -57,15 +57,23 @@ func newInprocListener(name string) *inprocListener {
 	}
 }
 
-// enqueue appends conn to the listener's queue and pings notify.
-func (l *inprocListener) enqueue(c net.Conn) {
+// enqueue appends conn to the listener's queue and pings notify. It refuses
+// once the listener is closed: Accept may have returned for the last time.
+func (l *inprocListener) enqueue(c net.Conn) bool {
 	l.qmu.Lock()
+	select {
+	case <-l.closed:
+		l.qmu.Unlock()
+		return false
+	default:
+	}
 	l.queue = append(l.queue, c)
 	l.qmu.Unlock()
 	select {
 	case l.notify <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 // removeFromPending finds and removes pd from registry.pending[name].

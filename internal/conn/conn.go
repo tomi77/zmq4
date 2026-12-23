@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -32,6 +33,9 @@ type Conn struct {
 	maxMessage int64 // zero means no limit
 	message    int64 // size of the message being read
 
+	// Wrap runs under writeMu and Unwrap under unwrapMu, so that Close can wipe
+	// the keys. unwrapMu is never held while waiting for the network.
+	unwrapMu    sync.Mutex
 	writeMu     sync.Mutex
 	closed      atomic.Bool
 	pongPending atomic.Bool
@@ -99,7 +103,7 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 		// Unwrap rejects anything else, so unauthenticated frames never get
 		// through. For NULL/PLAIN Unwrap is an alias pass-through.
 		if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
-			f, err = c.mech.Unwrap(f)
+			f, err = c.unwrap(f)
 			if err == nil && f.Kind == wire.FrameMessage {
 				err = c.count(f)
 			}
@@ -141,6 +145,16 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 			return f, nil
 		}
 	}
+}
+
+func (c *Conn) unwrap(f wire.Frame) (wire.Frame, error) {
+	c.unwrapMu.Lock()
+	defer c.unwrapMu.Unlock()
+	f, err := c.mech.Unwrap(f)
+	if errors.Is(err, security.ErrClosed) {
+		err = net.ErrClosed
+	}
+	return f, err
 }
 
 // pong answers a PING from another goroutine: the reader must not wait behind a
@@ -236,7 +250,8 @@ func (c *Conn) PeerMetadata() wire.Metadata { return c.peerMeta }
 
 // Close releases the underlying raw net.Conn and unblocks any in-flight
 // reader or writer. Idempotent. After Close, ReadFrame and WriteFrame
-// return net.ErrClosed (or io.ErrClosedPipe for inproc).
+// return net.ErrClosed (or io.ErrClosedPipe for inproc). The session keys, if
+// any, are zeroed before Close returns.
 //
 // ZMTP 3.1 has no graceful disconnect handshake; F4 just releases the
 // FD. F5 owns linger semantics for in-flight messages.
@@ -247,7 +262,13 @@ func (c *Conn) Close() error {
 	if c.stop != nil {
 		close(c.stop)
 	}
-	return c.raw.Close()
+	err := c.raw.Close() // first: it releases a writer that holds writeMu
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.unwrapMu.Lock()
+	defer c.unwrapMu.Unlock()
+	security.Wipe(c.mech)
+	return err
 }
 
 // RemoteAddr returns the underlying raw net.Conn's remote address.

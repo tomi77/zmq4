@@ -3,10 +3,12 @@
 package libzmq
 
 import (
+	"errors"
 	"testing"
 
 	pz "github.com/pebbe/zmq4"
 	"github.com/tomi77/zmq4"
+	"github.com/tomi77/zmq4/curve"
 	"github.com/tomi77/zmq4/zap"
 )
 
@@ -50,6 +52,35 @@ func TestLibzmqNULLClientWithZAP(t *testing.T) {
 				t.Fatalf("got %q", msg.String())
 			}
 		})
+	}
+}
+
+// A client refused by the Authorizer sees what it would see from ZAP.
+func TestLibzmqSeesAuthorizerRefusal(t *testing.T) {
+	spub, ssec, err := curve.GenerateKeyPair(nil)
+	check(t, err)
+	cpub, csec, err := pz.NewCurveKeypair()
+	check(t, err)
+	rep := zmq4.NewREP(zmq4.WithCURVEServer(curve.ServerOptions{
+		OurPublicKey: spub, OurSecretKey: &ssec,
+		Authorizer: func(curve.PublicKey, curve.Metadata) error { return errors.New("not on the list") },
+	}))
+	t.Cleanup(func() { rep.Close() })
+	ep := freeEndpoint(t)
+	check(t, rep.Bind(ctx(t), ep))
+
+	req := peer(t, pz.REQ)
+	check(t, req.ClientAuthCurve(pz.Z85encode(string(spub[:])), cpub, csec))
+	const addr = "inproc://authorizer-refusal"
+	check(t, req.Monitor(addr, pz.EVENT_HANDSHAKE_FAILED_AUTH))
+	watch := peer(t, pz.PAIR)
+	check(t, watch.Connect(addr))
+	check(t, req.Connect(ep))
+
+	event, _, value, err := watch.RecvEvent(0)
+	check(t, err)
+	if event != pz.EVENT_HANDSHAKE_FAILED_AUTH || value != 400 {
+		t.Fatalf("event = %v %d, want an authentication failure with 400", event, value)
 	}
 }
 

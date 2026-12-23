@@ -6,7 +6,8 @@ type EventType int
 const (
 	// EventListening is emitted when Bind() establishes a listener.
 	EventListening EventType = iota + 1
-	// EventBindFailed is emitted when Bind() fails.
+	// EventBindFailed is emitted when Bind() fails, also because of options
+	// that no server can work with.
 	EventBindFailed
 	// EventAccepted is emitted when a raw incoming connection is accepted,
 	// before the ZMTP handshake starts.

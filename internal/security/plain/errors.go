@@ -31,13 +31,14 @@ var (
 	ErrUnexpectedCommand = errors.New("plain: unexpected command")
 
 	// ErrPeerError is returned when the peer sends an ERROR command.
-	// The wrapped error includes the peer's reason string.
+	// The wrapped error includes the peer's reason string, quoted.
 	ErrPeerError = errors.New("plain: peer sent ERROR")
 
 	// ErrAuthRejected is returned by ServerState.Receive when the
 	// Authenticator callback returned a non-nil error for HELLO.
-	// Returned alongside a non-nil out *wire.Command containing the
-	// ERROR command the caller MUST send before closing the connection.
+	// It includes the text of that error. Returned alongside a non-nil out
+	// *wire.Command containing the ERROR command the caller MUST send
+	// before closing the connection; its reason is "400".
 	ErrAuthRejected = errors.New("plain: authenticator rejected credentials")
 
 	// ErrMalformedHello is returned when HELLO body fails to parse as

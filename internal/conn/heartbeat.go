@@ -49,7 +49,16 @@ func (l *liveness) Read(p []byte) (int, error) {
 // pingTTL is the TTL of our PINGs. It tells the peer how long it may hear
 // nothing from us, which has to cover the gap to the next one.
 func pingTTL(interval, timeout time.Duration) uint16 {
-	return uint16(min((interval+timeout+ttlUnit-1)/ttlUnit, math.MaxUint16))
+	return uint16(min((addDurations(interval, timeout)-1)/ttlUnit+1, math.MaxUint16))
+}
+
+// addDurations returns the sum of two positive durations, or the longest one
+// there is if that is too much.
+func addDurations(a, b time.Duration) time.Duration {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 func pingBody(ttl uint16) ([]byte, error) {

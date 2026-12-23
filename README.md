@@ -203,6 +203,12 @@ clientOptions := curve.ClientOptions{
 }
 ```
 
+A client that the callback refuses is told only `400`, the ZAP code for a failed
+authentication; the error of the callback is in the server's
+`EventHandshakeFailed`. `Bind` returns an error for options that cannot work on a
+server: `ErrSecurityMismatch` for `WithPLAIN` and `WithCURVE`, and another one for
+`WithCURVEServer` without keys.
+
 See [`examples/curve-security/`](./examples/curve-security/) for a self-contained CURVE example.
 
 ### ZAP

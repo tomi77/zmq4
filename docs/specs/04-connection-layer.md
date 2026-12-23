@@ -555,7 +555,7 @@ constructs a transient handshake FrameReader `hsfr` capped at
        err → ErrHandshakeFail wrapping the parse error.
      if cmd.Name == wire.ErrorCommandName:
         ec, _ := wire.ParseError(cmd)
-        return ErrHandshakeFail wrapping "peer ERROR: " + ec.Reason.
+        return ErrHandshakeFail wrapping "peer ERROR: " + ec.Reason, quoted.
      enforceMetadataCap(cmd, cfg.maxMetadataSize):
        For metadata-bearing commands (READY for NULL/PLAIN/CURVE; INITIATE
        for PLAIN/CURVE per F2b §2/F2c §3), len(cmd.Data) > cap → emit ERROR;
@@ -571,7 +571,8 @@ constructs a transient handshake FrameReader `hsfr` capped at
        cap above.
      out, done, err := mech.Receive(cmd)
      if err:
-        emitERROR(fw, err.Error())
+        emitERROR(fw, the reason of out if it is an ERROR, else
+                  "handshake-failed")     // never err itself: it is for us
         return ErrHandshakeFail wrapping err.
      if out != nil:
         body, _ := wire.EncodeCommand(*out)
@@ -588,6 +589,7 @@ constructs a transient handshake FrameReader `hsfr` capped at
 1. Truncates `reason` to ≤ 255 bytes (RFC 23 §6 caps ERROR reason at
    one OCTET length prefix). Truncation is silent — the conn is being
    torn down and the reason is diagnostic.
+   The caller passes VCHAR only, without internal detail.
 2. Builds an ERROR command body via
    `wire.ErrorCommand{Reason: reason}.Encode()`, encodes it via
    `wire.EncodeCommand`, calls
@@ -741,9 +743,20 @@ func (c *Conn) Close() error {
     }
     c.closed = true
     c.closeMu.Unlock()
-    return c.raw.Close()
+    err := c.raw.Close()
+    // with writeMu and unwrapMu held:
+    security.Wipe(c.mech)
+    return err
 }
 ```
+
+`security.Wipe` zeroes the session keys (CURVE only). `Wrap` runs under
+`writeMu` and `Unwrap` under `unwrapMu`, so neither races with it. The raw conn
+is closed first, because that releases a writer blocked with `writeMu` held;
+`unwrapMu` is never held while reading from the network. A failed handshake
+wipes the mechanism too; if it was abandoned with `mech.Receive` still running,
+that happens once `Receive` returns. Under CURVE, frames that were buffered but
+not read by the time of Close are lost, and `ReadFrame` returns `net.ErrClosed`.
 
 Close releases the raw conn. Concurrent readers/writers observe
 `net.ErrClosed` (or `io.ErrClosedPipe` for inproc). The `closed`

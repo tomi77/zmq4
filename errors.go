@@ -18,7 +18,8 @@ var (
 	ErrIncompatiblePeer = errors.New("zmq4: incompatible peer socket type")
 
 	// ErrSecurityMismatch is returned when a security option is not valid for
-	// the socket's role (e.g. a client-side option on a Bind socket).
+	// the socket's role: by Bind with a client-side option, and by Connect with
+	// a server-side one.
 	ErrSecurityMismatch = errors.New("zmq4: security option not valid for this role")
 
 	// ErrDuplicateIdentity is returned by ROUTER.Connect when the peer reached
