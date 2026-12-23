@@ -303,8 +303,10 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
 // for the next one, up to the send high-water mark. PUSH, DEALER and PAIR queue
 // for it only when no other peer is connected; ROUTER, PUB and XPUB queue for
-// the peer a message is meant for, whoever else is connected. REQ, REP, SUB and
-// XSUB discard theirs, and SUB and XSUB subscribe again. Data already written
+// the peer a message is meant for, whoever else is connected. ROUTER keeps
+// none for a REQ peer, which would not expect it on a new connection. REQ, REP,
+// SUB and XSUB discard theirs, and SUB and XSUB subscribe again. Data already
+// written
 // can be lost.
 //
 // A ROUTER or PAIR server can turn a new connection away, for example while it

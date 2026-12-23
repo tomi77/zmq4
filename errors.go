@@ -34,8 +34,8 @@ var (
 	// (a topic prefix is required).
 	ErrNoTopic = errors.New("zmq4: PUB/XPUB Send requires at least one frame (topic)")
 
-	// ErrPairAlreadyConnected is returned when a second peer tries to connect
-	// to a PAIR socket that already has an active peer.
+	// ErrPairAlreadyConnected is returned by Connect on a PAIR socket that
+	// already has a peer. The other end of a refused connection is not told.
 	ErrPairAlreadyConnected = errors.New("zmq4: PAIR socket already has a peer")
 
 	// ErrNotSocket is returned by Poller methods when the value passed is not

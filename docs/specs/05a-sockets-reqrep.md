@@ -950,3 +950,9 @@ frames after it belong to the reply. Operations on a closed socket return
 **Amendment (2026-12-23, unasked input).** A `REQ` pipe whose receive queue is
 full drops what arrives instead of holding up its reader, which would never
 learn that the peer has left. Only the first message can be a reply.
+
+**Amendment (2026-12-23, review).** `REQ` ignores a reply that lacks the empty
+delimiter frame, as libzmq does; the pass-through for such replies is gone. One
+`REQ.Recv` runs at a time. A failed write ends the use of a connection whatever
+the error. Messages of departed peers take turns with those of peers that were
+connected when they left, so neither starves and a successor never overtakes.

@@ -457,7 +457,7 @@ func (sb *socketBase) close() {
 		// the connection so the remote address is still valid.
 		// Inproc readLoop does NOT call ps.remove on the closeCh path (it lets
 		// close() own cleanup), so inproc pipes are guaranteed to be here.
-		closing := sb.pipes.all()
+		closing := sb.pipes.claim()
 		// Let the writers flush their queues; they share one linger deadline.
 		for _, p := range closing {
 			sb.awaitWriter(p.writerDone)
@@ -473,6 +473,9 @@ func (sb *socketBase) close() {
 		for _, p := range closing {
 			p.wg.Wait()
 		}
+		// A pipe that was lost while lingering is not among them, and its reader
+		// may still have to report it.
+		sb.pipes.readers.Wait()
 		// Seal the monitor channel. Acquire the write lock to block any
 		// concurrent emit() calls (e.g. from a readLoop's onDisconnect that
 		// fired just before closeCh was observed as closed). Once monitorSealed

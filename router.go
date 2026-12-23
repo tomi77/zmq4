@@ -54,11 +54,24 @@ func (s *ROUTER) Send(ctx context.Context, msg Message) error {
 	if len(msg) == 0 || len(msg[0]) == 0 {
 		return ErrNoIdentity
 	}
-	p := s.base.pipes.byIdentity(msg[0])
-	if p == nil {
-		return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
-	}
+	var lost *pipe // found gone; only another one will do
 	for {
+		// Read before the lookup, so that no change is missed.
+		changed := s.base.pipes.currentAdded()
+		p, moving := s.base.pipes.route(msg[0])
+		if moving {
+			select {
+			case <-changed:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-s.base.closeCh:
+				return ErrClosed
+			}
+		}
+		if p == nil || p == lost {
+			return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
+		}
 		switch p.send(pipeMsg{body: msg[1:]}, s.base.closeCh, ctx.Done()) {
 		case sendRefused:
 			return ErrClosed
@@ -67,11 +80,8 @@ func (s *ROUTER) Send(ctx context.Context, msg Message) error {
 		case sendPeerGone:
 			// The identity may have moved to a new connection, or to the
 			// queue kept while there is none.
-			if next := s.base.pipes.byIdentity(msg[0]); next != nil && next != p {
-				p = next
-				continue
-			}
-			return fmt.Errorf("%w: identity %x", ErrNoRoute, msg[0])
+			lost = p
+			continue
 		}
 		return nil
 	}
