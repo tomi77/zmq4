@@ -101,6 +101,9 @@ type pipe struct {
 
 	// accept, if set, is asked about the first frame of each received message.
 	accept func([]byte) bool
+
+	// room is told when the writer takes a message off outCh. Set by pipeSet.
+	room *roomSignal
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -331,6 +334,7 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	for {
 		select {
 		case pm := <-p.outCh:
+			p.room.freed()
 			if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
 				p.writeFailed(ps, err)
 				return
@@ -341,6 +345,7 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			for !p.isBroken() {
 				select {
 				case pm = <-p.outCh:
+					p.room.freed()
 					if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
 						p.writeFailed(ps, err)
 						return
@@ -449,6 +454,7 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 	for {
 		select {
 		case pm := <-p.outCh:
+			p.room.freed()
 			if !p.deliver(pm, closeCh) {
 				return
 			}
@@ -456,6 +462,7 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 			for {
 				select {
 				case pm = <-p.outCh:
+					p.room.freed()
 					if !p.deliver(pm, closeCh) {
 						return
 					}
@@ -545,18 +552,33 @@ const (
 	sendRefused              // socket closing (Block) or queue full (Drop)
 	sendPeerGone             // the connection ended; nothing will drain the queue
 	sendCancelled            // cancel closed while waiting for queue space
-	sendDropped              // queue full under the Drop policy
-	sendRetry                // wake closed while waiting for queue space
+	sendDropped              // queue full
 )
 
 // send enqueues pm for delivery according to the pipe's overflow policy.
 // cancel only ends a wait: pm is queued if there is room, even if it is closed.
 func (p *pipe) send(pm pipeMsg, closeCh, cancel <-chan struct{}) sendResult {
-	return p.sendOrWake(pm, closeCh, cancel, nil)
+	res := p.trySend(pm, closeCh)
+	if res != sendDropped || p.overflow == Drop {
+		return res
+	}
+	select {
+	case p.outCh <- pm:
+		return sendQueued
+	case <-closeCh:
+		return sendRefused
+	case <-p.done:
+		return sendPeerGone
+	case <-p.broken:
+		return sendPeerGone
+	case <-cancel:
+		return sendCancelled
+	}
 }
 
-// sendOrWake is send with a second way to end a wait, for choosing anew.
-func (p *pipe) sendOrWake(pm pipeMsg, closeCh, cancel, wake <-chan struct{}) sendResult {
+// trySend is send without the wait: a full queue is sendDropped whatever the
+// policy, and it is up to the caller whether the message is.
+func (p *pipe) trySend(pm pipeMsg, closeCh <-chan struct{}) sendResult {
 	select {
 	case <-p.done:
 		return sendPeerGone
@@ -564,41 +586,53 @@ func (p *pipe) sendOrWake(pm pipeMsg, closeCh, cancel, wake <-chan struct{}) sen
 		return sendPeerGone
 	default:
 	}
-	switch p.overflow {
-	case Drop:
-		select {
-		case p.outCh <- pm:
-			return sendQueued
-		default:
-			return sendDropped
-		}
-	default: // Block
-		// Try without blocking first: single-case selects are much cheaper
-		// than the three-way wait below.
+	if p.overflow != Drop {
 		select {
 		case <-closeCh:
 			return sendRefused
 		default:
 		}
-		select {
-		case p.outCh <- pm:
-			return sendQueued
-		default:
-		}
-		select {
-		case p.outCh <- pm:
-			return sendQueued
-		case <-closeCh:
-			return sendRefused
-		case <-p.done:
-			return sendPeerGone
-		case <-p.broken:
-			return sendPeerGone
-		case <-cancel:
-			return sendCancelled
-		case <-wake:
-			return sendRetry
-		}
+	}
+	// Single-case selects are much cheaper than the wait in send.
+	select {
+	case p.outCh <- pm:
+		return sendQueued
+	default:
+		return sendDropped
+	}
+}
+
+func (p *pipe) hasRoom() bool { return len(p.outCh) < cap(p.outCh) }
+
+// roomSignal tells senders that found every queue full that one has room again.
+// It costs a writer one atomic load while nobody waits.
+type roomSignal struct {
+	waiting atomic.Int32
+	mu      sync.Mutex
+	ch      chan struct{}
+}
+
+// wait returns a channel that is closed when a message is next taken off a
+// queue. The caller must have counted itself in waiting, and look at the queues
+// once more before blocking.
+func (r *roomSignal) wait() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ch == nil {
+		r.ch = make(chan struct{})
+	}
+	return r.ch
+}
+
+func (r *roomSignal) freed() {
+	if r == nil || r.waiting.Load() == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ch != nil {
+		close(r.ch)
+		r.ch = nil
 	}
 }
 
@@ -620,6 +654,7 @@ type pipeSet struct {
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
 	robin int
 	added chan struct{}
+	room  roomSignal
 
 	// fastSingle is the sole pipe when exactly one peer is connected, nil otherwise.
 	// Maintained under mu; read without mu for a lock-free singlePipe fast path.
@@ -644,6 +679,7 @@ func (ps *pipeSet) add(p *pipe) {
 			p.ep.outCh = nil
 		}
 	}
+	p.room = &ps.room // before the writer starts
 	ps.pipes = append(ps.pipes, p)
 	ps.byID[string(p.identity)] = p
 	if len(ps.pipes) == 1 {
@@ -782,23 +818,38 @@ func (ps *pipeSet) removeLocked(p *pipe) (found bool) {
 	return found
 }
 
-// next returns the next pipe in round-robin order; nil if empty.
+// next returns the next pipe in round-robin order that has room in its queue,
+// or if all are full the next one; nil if empty. Parked queues are considered
+// only while no pipe is connected.
 func (ps *pipeSet) next() *pipe {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	for range ps.pipes {
-		p := ps.pipes[ps.robin%len(ps.pipes)]
-		ps.robin++
-		if !p.isBroken() {
-			return p
-		}
-	}
-	if len(ps.parked) > 0 {
-		p := ps.parked[ps.robin%len(ps.parked)]
-		ps.robin++
+	if p := ps.pick(ps.pipes); p != nil {
 		return p
 	}
-	return nil
+	return ps.pick(ps.parked)
+}
+
+// pick is next over one list of pipes. ps.mu must be held.
+func (ps *pipeSet) pick(pipes []*pipe) *pipe {
+	var full *pipe
+	after := 0
+	for i := range pipes {
+		at := (ps.robin + i) % len(pipes)
+		p := pipes[at]
+		switch {
+		case p.isBroken():
+		case p.hasRoom():
+			ps.robin = at + 1
+			return p
+		case full == nil:
+			full, after = p, at+1
+		}
+	}
+	if full != nil {
+		ps.robin = after
+	}
+	return full
 }
 
 // byIdentity returns the pipe with the given identity; nil if there is none to

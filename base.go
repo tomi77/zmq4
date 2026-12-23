@@ -605,50 +605,72 @@ func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh, added <-chan str
 	}
 }
 
-// sendToAny queues pm on the next available peer, moving on to another one if
-// the chosen peer leaves first. before, if non-nil, runs on each pipe tried.
+// sendToAny queues pm on the next peer that has room for it, and waits while
+// none does, for any of them. Under the Drop policy it drops pm instead. before,
+// if non-nil, runs on each pipe tried.
 func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pipe)) (*pipe, error) {
-	for {
-		p, wake, err := sb.sendWaitPipe(ctx)
-		if err != nil {
-			return nil, err
+	signal := &sb.pipes.room
+	var room <-chan struct{} // non-nil once every peer was found full
+	counted := false
+	defer func() {
+		if counted {
+			signal.waiting.Add(-1)
 		}
-		if before != nil {
-			before(p)
-		}
-		// A parked queue is only second best: stop waiting on it when the set
-		// of pipes changes.
-		if !p.parked {
-			wake = nil
-		}
-		switch p.sendOrWake(pm, sb.closeCh, ctx.Done(), wake) {
-		case sendQueued, sendDropped:
-			return p, nil
-		case sendRefused:
-			return nil, ErrClosed
-		case sendCancelled:
-			return nil, ctx.Err()
-		}
-	}
-}
-
-// sendWaitPipe waits until a pipe is available for sending, then returns it
-// with a channel that is closed when the set of pipes changes after that.
-func (sb *socketBase) sendWaitPipe(ctx context.Context) (*pipe, <-chan struct{}, error) {
+	}()
 	for {
 		// Read the notification channel before next() so any concurrent add()
-		// between here and next() closes the channel we wait on — no missed wakeup.
+		// between here and next() closes the channel we wait on.
 		added := sb.pipes.currentAdded()
 		p := sb.pipes.next()
 		if p != nil {
-			return p, added, nil
+			if before != nil {
+				before(p)
+			}
+			switch p.trySend(pm, sb.closeCh) {
+			case sendQueued:
+				return p, nil
+			case sendRefused:
+				return nil, ErrClosed
+			case sendPeerGone:
+				continue
+			}
+			if p.overflow == Drop {
+				return p, nil
+			}
+			// With nowhere else to go, wait on its queue: that is much cheaper
+			// than being told of room.
+			if sb.pipes.singlePipe() == p {
+				select {
+				case p.outCh <- pm:
+					return p, nil
+				case <-p.done:
+				case <-p.broken:
+				case <-added:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-sb.closeCh:
+					return nil, ErrClosed
+				}
+				continue
+			}
+			if room == nil {
+				// Look once more now that the writers know we are waiting.
+				if !counted {
+					signal.waiting.Add(1)
+					counted = true
+				}
+				room = signal.wait()
+				continue
+			}
 		}
 		select {
+		case <-room:
+			room = nil
 		case <-added:
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		case <-sb.closeCh:
-			return nil, nil, ErrClosed
+			return nil, ErrClosed
 		}
 	}
 }
