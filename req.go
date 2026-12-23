@@ -132,7 +132,7 @@ func (s *REQ) Recv(ctx context.Context) (Message, error) {
 			if s.base.closed() {
 				return nil, ErrClosed
 			}
-			s.base.pipes.remove(p) // the next request must not pick it
+			s.base.pipes.discard(p) // the next request must not pick it
 			s.mu.Lock()
 			s.sent = false
 			s.activePipe = nil

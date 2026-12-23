@@ -537,7 +537,7 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				// Pipe died. Proactively remove to avoid busy-loop in the
 				// inproc case where readLoop's ps.remove may lag behind inCh
 				// closure due to goroutine scheduling.
-				sb.pipes.remove(p)
+				sb.pipes.discard(p)
 				continue
 			}
 		}
@@ -556,13 +556,13 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				if ok {
 					return msg, p1, nil
 				}
-				sb.pipes.remove(p1)
+				sb.pipes.discard(p1)
 				continue
 			case msg, ok := <-p2.inCh:
 				if ok {
 					return msg, p2, nil
 				}
-				sb.pipes.remove(p2)
+				sb.pipes.discard(p2)
 				continue
 			}
 		}
@@ -589,7 +589,7 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 		if msg == nil {
 			// Dead pipe — proactively remove in case readLoop's ps.remove
 			// hasn't fired yet (inproc scheduling window).
-			sb.pipes.remove(p)
+			sb.pipes.discard(p)
 			continue
 		}
 		return msg, p, nil

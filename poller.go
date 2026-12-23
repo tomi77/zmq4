@@ -213,16 +213,14 @@ func (p *Poller) Poll(timeout time.Duration) ([]Event, error) {
 
 		cases, tags := buildCases(p.items, timerCh)
 		if anyClosed(p.items) {
+			passOn(woke)
 			return nil, ErrClosed
 		}
 		// Scan after buildCases has taken the added channels: a peer that joined
 		// earlier is seen here, a later one wakes the select. Scan before looking
 		// at the deadline, or a signal just taken would be lost.
 		if ready = phase1(p.items); len(ready) > 0 {
-			// A signal wakes one waiter: pass it on to other Pollers.
-			if woke.IsValid() {
-				woke.TrySend(reflect.Zero(woke.Type().Elem()))
-			}
+			passOn(woke)
 			return ready, nil
 		}
 		if timeout > 0 && !time.Now().Before(deadline) {
@@ -301,4 +299,11 @@ func buildCases(items []pollEntry, timerCh <-chan time.Time) ([]reflect.SelectCa
 	}
 
 	return cases, tags
+}
+
+// passOn hands a consumed signal to other Pollers: it wakes only one waiter.
+func passOn(woke reflect.Value) {
+	if woke.IsValid() {
+		woke.TrySend(reflect.Zero(woke.Type().Elem()))
+	}
 }

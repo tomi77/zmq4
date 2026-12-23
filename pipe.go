@@ -3,6 +3,7 @@ package zmq4
 import (
 	"crypto/rand"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -775,6 +776,10 @@ type pipeSet struct {
 	// are sent to only while no connected pipe can be.
 	parked []*pipe
 
+	// leaving holds the pipes that Recv has discarded and whose readLoop has not
+	// dealt with the loss yet. close() still owns them.
+	leaving []*pipe
+
 	pipes []*pipe
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
 	robin int
@@ -822,6 +827,22 @@ func (ps *pipeSet) remove(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.removeLocked(p)
+	ps.settled(p)
+}
+
+// discard removes a pipe that Recv has found dead, ahead of its readLoop, which
+// may yet leave the reporting and the cleanup to close().
+func (ps *pipeSet) discard(p *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.removeLocked(p) {
+		ps.leaving = append(ps.leaving, p)
+	}
+}
+
+// settled forgets a discarded pipe. ps.mu must be held.
+func (ps *pipeSet) settled(p *pipe) {
+	ps.leaving = slices.DeleteFunc(ps.leaving, func(q *pipe) bool { return q == p })
 }
 
 // retire removes a pipe whose connection has ended, keeping it readable while
@@ -829,6 +850,7 @@ func (ps *pipeSet) remove(p *pipe) {
 func (ps *pipeSet) retire(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	ps.settled(p)
 	if !ps.removeLocked(p) || ps.dropInbound || len(p.inCh) == 0 {
 		return
 	}
@@ -924,32 +946,34 @@ func (ps *pipeSet) recvDeparted() (Message, *pipe) {
 	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	// Drop what Recv has emptied directly.
-	for len(ps.departed) > 0 && len(ps.departed[0].inCh) == 0 {
-		ps.departed = ps.departed[1:]
-	}
-	ps.nDeparted.Store(int32(len(ps.departed)))
-	if len(ps.departed) == 0 {
-		return nil, nil
-	}
-	if !ps.departedTurn {
-		if msg, p := ps.recvOlder(ps.departed[0].left); p != nil {
-			ps.departedTurn = true
-			return msg, p
-		}
-	}
-	p := ps.departed[0]
-	select {
-	case msg := <-p.inCh:
-		ps.departedTurn = false
-		if len(p.inCh) == 0 {
+	defer func() { ps.nDeparted.Store(int32(len(ps.departed))) }()
+	for len(ps.departed) > 0 {
+		p := ps.departed[0]
+		if len(p.inCh) == 0 { // Recv has emptied it directly
 			ps.departed = ps.departed[1:]
-			ps.nDeparted.Store(int32(len(ps.departed)))
+			continue
 		}
-		return msg, p
-	default:
-		return nil, nil // taken by a concurrent Recv
+		if !ps.departedTurn {
+			if msg, q := ps.recvOlder(p.left); q != nil {
+				ps.departedTurn = true
+				return msg, q
+			}
+		}
+		select {
+		case msg, ok := <-p.inCh:
+			// A concurrent Recv may have emptied the queue, which is closed.
+			if !ok || len(p.inCh) == 0 {
+				ps.departed = ps.departed[1:]
+			}
+			if ok {
+				ps.departedTurn = false
+				return msg, p
+			}
+		default:
+			return nil, nil // taken by a concurrent Recv
+		}
 	}
+	return nil, nil
 }
 
 // recvOlder takes a queued message from a live pipe that joined before the
@@ -978,10 +1002,11 @@ func (ps *pipeSet) recvOlder(than uint64) (Message, *pipe) {
 func (ps *pipeSet) claim() []*pipe {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	for _, p := range ps.pipes {
+	claimed := slices.Concat(ps.pipes, ps.leaving)
+	for _, p := range claimed {
 		p.claimed = true
 	}
-	return append([]*pipe(nil), ps.pipes...)
+	return claimed
 }
 
 func (ps *pipeSet) isClaimed(p *pipe) bool {
