@@ -3,7 +3,12 @@ package wire
 import (
 	"encoding/binary"
 	"io"
+	"math"
 )
+
+// bodyStep is the most ReadFrame allocates on the strength of a header alone.
+// A larger body grows as its bytes arrive.
+const bodyStep = 1 << 20
 
 // Option configures a FrameReader.
 type Option func(*FrameReader)
@@ -19,7 +24,7 @@ func WithMaxBodySize(n int64) Option {
 }
 
 // FrameReader reads ZMTP 3.1 frames from an io.Reader. Each ReadFrame
-// allocates a fresh Body slice. Not safe for concurrent use.
+// returns a fresh Body slice. Not safe for concurrent use.
 type FrameReader struct {
 	r           io.Reader
 	header      [9]byte
@@ -68,20 +73,43 @@ func (fr *FrameReader) ReadFrame() (Frame, error) {
 		size = uint64(fr.header[0])
 	}
 
-	if size > uint64(fr.maxBodySize) {
+	// The second test matters where int has 32 bits.
+	if size > uint64(fr.maxBodySize) || size > math.MaxInt {
 		return Frame{}, ErrFrameTooLarge
 	}
-	body := make([]byte, size)
-	if size > 0 {
-		if _, err := io.ReadFull(fr.r, body); err != nil {
-			return Frame{}, mapEOF(err)
-		}
+	body, err := fr.readBody(int(size))
+	if err != nil {
+		return Frame{}, mapEOF(err)
 	}
 	kind := FrameMessage
 	if cmd {
 		kind = FrameCommand
 	}
 	return Frame{Kind: kind, More: more, Body: body}, nil
+}
+
+// readBody reads a body of n bytes.
+func (fr *FrameReader) readBody(n int) ([]byte, error) {
+	body := make([]byte, min(n, bodyStep))
+	if _, err := io.ReadFull(fr.r, body); err != nil {
+		return nil, err
+	}
+	for len(body) < n {
+		have := len(body)
+		// Quadruples, to copy little of a large body; written so that it
+		// cannot overflow.
+		grow := n - have
+		if have < grow/3 {
+			grow = 3 * have
+		}
+		next := make([]byte, have+grow)
+		copy(next, body)
+		if _, err := io.ReadFull(fr.r, next[have:]); err != nil {
+			return nil, err
+		}
+		body = next
+	}
+	return body, nil
 }
 
 // mapEOF converts a clean io.EOF mid-frame into io.ErrUnexpectedEOF.

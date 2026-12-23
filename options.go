@@ -240,8 +240,8 @@ func WithLinger(d time.Duration) Option {
 // WithMaxFrameSize limits the body of each received frame, in bytes; the
 // default is 32 MiB. A peer that sends a larger frame is disconnected. It is not
 // a limit on a whole multipart message, and it does not apply where messages
-// pass between two inproc sockets without being framed. The buffer for a frame
-// is allocated from the size the peer declares, so raise it with care.
+// pass between two inproc sockets without being framed. A frame takes memory as
+// it arrives, up to this limit for each peer, so raise it with care.
 // Panics if n <= 0.
 func WithMaxFrameSize(n int64) Option {
 	if n <= 0 {
