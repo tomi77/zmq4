@@ -21,6 +21,11 @@ var (
 	// the socket's role (e.g. a client-side option on a Bind socket).
 	ErrSecurityMismatch = errors.New("zmq4: security option not valid for this role")
 
+	// ErrDuplicateIdentity is returned by ROUTER.Connect when the peer reached
+	// announces an identity that another peer of the socket holds. See
+	// [WithRouterHandover].
+	ErrDuplicateIdentity = errors.New("zmq4: identity already in use")
+
 	// ErrNoIdentity is returned by ROUTER.Send when msg[0] (the identity frame)
 	// is empty.
 	ErrNoIdentity = errors.New("zmq4: ROUTER Send requires non-empty msg[0]")

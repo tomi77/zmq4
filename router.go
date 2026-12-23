@@ -8,6 +8,8 @@ import (
 // ROUTER is an identity-routing socket.
 // Recv prepends peer identity as msg[0] (fresh copy, caller-owned).
 // Send routes via msg[0] identity, sends msg[1:] on the wire.
+//
+// An identity belongs to one peer at a time; see [WithRouterHandover].
 type ROUTER struct {
 	base socketBase
 }
@@ -15,6 +17,7 @@ type ROUTER struct {
 func NewROUTER(opts ...Option) *ROUTER {
 	s := &ROUTER{base: newSocketBase(newSocketConfig(opts))}
 	s.base.retain = true
+	s.base.uniqueIdentity = true
 	return s
 }
 

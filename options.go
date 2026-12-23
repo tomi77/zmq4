@@ -49,6 +49,7 @@ type socketConfig struct {
 	monitorCh        chan<- SocketEvent // non-nil when WithMonitor is used
 	linger           time.Duration      // how long Close flushes send queues; default 0
 	maxFrameSize     int64              // body limit of a received frame; default wire.MaxFrameBodySize
+	routerHandover   bool               // ROUTER: a new peer takes over a taken identity
 
 	heartbeatInterval time.Duration // how often a PING is sent; 0 = never
 	heartbeatTimeout  time.Duration
@@ -235,6 +236,22 @@ func WithHandshakeTimeout(d time.Duration) Option {
 // the application on the other side.
 func WithLinger(d time.Duration) Option {
 	return func(cfg *socketConfig) { cfg.linger = d }
+}
+
+// WithRouterHandover lets a new peer take over the identity of another one:
+// ROUTER disconnects the old peer and routes to the new one. It lets a client
+// that restarts come back at once, before the loss of its old connection is
+// noticed. It also lets anyone who knows an identity evict its holder, and two
+// live peers with one identity go on evicting each other as they reconnect.
+//
+// Without it the peer that holds an identity keeps it: ROUTER closes the
+// connection of a second one. That peer's Connect has already succeeded; it gets
+// in if it dials again after the first is gone, as reconnecting does (see
+// [WithReconnect]; inproc is not redialled). What it had written by then is
+// lost. Use [WithHeartbeat] to have dead connections noticed. Other socket
+// types ignore this option.
+func WithRouterHandover() Option {
+	return func(cfg *socketConfig) { cfg.routerHandover = true }
 }
 
 // WithMaxFrameSize limits the body of each received frame, in bytes; the

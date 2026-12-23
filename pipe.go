@@ -319,6 +319,9 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	}
 
 	if p.inprocLink != nil {
+		if p.isBroken() { // dropped before it was linked
+			p.inprocLink.close()
+		}
 		p.inprocWriteLoop(closeCh)
 		return
 	}
@@ -386,6 +389,22 @@ func (p *pipe) writeFailed(ps *pipeSet, err error) {
 
 func (p *pipe) markBroken() {
 	p.brokenOnce.Do(func() { close(p.broken) })
+}
+
+// drop ends the connection of a pipe in use; its goroutines then take it out of
+// the set. Linked inproc pipes pass messages without the conn, so the link has
+// to be closed too.
+func (p *pipe) drop() {
+	p.markBroken() // before looking at the link, see writeLoop
+	p.conn.Close()
+	select {
+	case <-p.linkReady:
+		if p.inprocLink != nil {
+			p.inprocLink.close()
+		}
+	default:
+		// Not linked yet: writeLoop closes the link once it is.
+	}
 }
 
 func (p *pipe) isBroken() bool {
@@ -850,6 +869,22 @@ func (ps *pipeSet) pick(pipes []*pipe) *pipe {
 		ps.robin = after
 	}
 	return full
+}
+
+// holder returns the pipe that p would take an identity from: a live connection
+// or the queue kept for a lost one, other than at p's own endpoint.
+func (ps *pipeSet) holder(id []byte, ep *endpoint) *pipe {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if q := ps.byID[string(id)]; q != nil && !q.isBroken() && (ep == nil || q.ep != ep) {
+		return q
+	}
+	for _, q := range ps.parked {
+		if string(q.identity) == string(id) && (ep == nil || q.ep != ep) {
+			return q
+		}
+	}
+	return nil
 }
 
 // byIdentity returns the pipe with the given identity; nil if there is none to

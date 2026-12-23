@@ -151,8 +151,8 @@ func TestROUTERRouteSurvivesDrainingOldPeer(t *testing.T) {
 
 // Of two peers with one identity, losing the older keeps the newer routable.
 func TestROUTERKeepsRouteOnDuplicateIdentity(t *testing.T) {
-	router := zmq4.NewROUTER()
-	a := zmq4.NewDEALER(zmq4.WithIdentity([]byte("x")))
+	router := zmq4.NewROUTER(zmq4.WithRouterHandover())
+	a := zmq4.NewDEALER(zmq4.WithIdentity([]byte("x")), zmq4.WithReconnect(0, 0))
 	b := zmq4.NewDEALER(zmq4.WithIdentity([]byte("x")))
 	t.Cleanup(func() { a.Close(); b.Close(); router.Close() })
 	ep := freeEndpoint(t)
