@@ -13,8 +13,9 @@ import (
 )
 
 // Authorizer decides whether a client's long-term public key is allowed
-// to connect. See docs/specs/02c-security-curve.md §4.4 for the full
-// contract.
+// to connect. The client is told only that it was refused; the text of the
+// error stays on this side. See docs/specs/02c-security-curve.md §4.4 for the
+// full contract.
 type Authorizer func(clientPublicKey PublicKey, peerMetadata wire.Metadata) error
 
 // ServerOptions configures a CURVE ServerState.
@@ -95,6 +96,7 @@ func NewServer(opts ServerOptions) (*ServerState, error) {
 	var transSec SecretKey
 	copy(transPub[:], transPubArr[:])
 	copy(transSec[:], transSecArr[:])
+	clear(transSecArr[:])
 
 	var cookieKey SecretKey
 	if _, err := io.ReadFull(rng, cookieKey[:]); err != nil {
@@ -234,12 +236,11 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 
 func (s *ServerState) failAuthRejected(authErr error) (*wire.Command, bool, error) {
 	s.failed = true
-	reason := seccommon.SanitizeReason(authErr.Error())
-	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
+	errCmd, encErr := wire.ErrorCommand{Reason: seccommon.AuthRefused}.Encode()
 	if encErr != nil {
 		return nil, false, fmt.Errorf("curve: encode ERROR: %w", encErr)
 	}
-	return &errCmd, false, fmt.Errorf("%w: %s", ErrAuthRejected, reason)
+	return &errCmd, false, fmt.Errorf("%w: %s", ErrAuthRejected, seccommon.SanitizeReason(authErr.Error()))
 }
 
 func (s *ServerState) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
@@ -265,8 +266,13 @@ func (s *ServerState) handleHello(cmd wire.Command) (*wire.Command, bool, error)
 	var peerTransPub PublicKey
 	copy(peerTransPub[:], cmd.Data[2+72:2+72+32])
 
-	openShared := precompute(peerTransPub, s.ourLongSec) // s × C'
+	openShared, kErr := agree(peerTransPub, s.ourLongSec) // s × C'
+	if kErr != nil {
+		s.failed = true
+		return nil, false, fmt.Errorf("%w: C'", kErr)
+	}
 	if _, perr := parseHello(cmd, openShared); perr != nil {
+		openShared.Zero()
 		s.failed = true
 		return nil, false, perr
 	}
@@ -296,7 +302,7 @@ func (s *ServerState) failPeerError(cmd wire.Command) error {
 	if perr != nil {
 		return fmt.Errorf("%w: malformed ERROR: %v", ErrPeerError, perr)
 	}
-	return fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
+	return fmt.Errorf("%w: %q", ErrPeerError, ec.Reason)
 }
 
 // PeerPublicKey returns the client's long-term public key (the value

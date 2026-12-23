@@ -356,27 +356,26 @@ import (
 type PublicKey [32]byte
 
 // SecretKey is a 32-byte Curve25519 secret key. Sensitive material;
-// callers SHOULD call Zero() when no longer needed. Implements Stringer
-// returning "[REDACTED]" so accidental %v formatting does not leak the
-// bytes (also implements GoString for %#v).
-//
-// String/GoString use POINTER receivers so a formatting call never
-// triggers an implicit value copy of the 32 bytes onto another stack.
+// callers SHOULD call Zero() when no longer needed. Every fmt verb prints
+// "[REDACTED]", for a value as well as for a pointer (amended 2026-12-23:
+// methods of the pointer alone are not used when a value is printed). fmt
+// cannot do that for an unexported field of a struct: keep a *SecretKey there.
 type SecretKey [32]byte
 
-func (s *SecretKey) Zero()           { clear(s[:]) }
-func (*SecretKey) String() string    { return "[REDACTED]" }
-func (*SecretKey) GoString() string  { return "curve.SecretKey([REDACTED])" }
+func (s *SecretKey) Zero()                    { clear(s[:]) }
+func (SecretKey) String() string              { return "[REDACTED]" }
+func (SecretKey) GoString() string            { return "curve.SecretKey([REDACTED])" }
+func (SecretKey) Format(f fmt.State, v rune)  // redacts for all verbs
 
 // SharedKey is a 32-byte precomputed NaCl box key (the X25519 shared
 // secret) ready for nacl/box.SealAfterPrecomputation. Same redaction
-// and Zero() semantics as SecretKey, including pointer-receiver
-// formatting.
+// and Zero() semantics as SecretKey.
 type SharedKey [32]byte
 
-func (s *SharedKey) Zero()           { clear(s[:]) }
-func (*SharedKey) String() string    { return "[REDACTED]" }
-func (*SharedKey) GoString() string  { return "curve.SharedKey([REDACTED])" }
+func (s *SharedKey) Zero()                    { clear(s[:]) }
+func (SharedKey) String() string              { return "[REDACTED]" }
+func (SharedKey) GoString() string            { return "curve.SharedKey([REDACTED])" }
+func (SharedKey) Format(f fmt.State, v rune)
 
 // GenerateKeyPair returns a freshly generated long-term keypair. rng
 // supplies entropy; pass nil to use crypto/rand.Reader. Returns an
@@ -512,14 +511,14 @@ func (c *ClientState) Close()
 //   Error → ERROR mapping:
 //     Returning nil ⇒ server replies READY, transitions to DONE.
 //     Returning a non-nil error ⇒ Receive returns
-//       (out=&wire.Command{Name: "ERROR", Data: ...sanitized...}, false,
-//       ErrAuthRejected) wrapping err. The Data field already encodes
-//       the ABNF reason (1-byte length prefix omitted by ERROR's wire
-//       format; see RFC 37 §3) so the caller writes `*out` to the
-//       connection verbatim, then closes the connection.
-//     sanitizeReason replaces any non-VCHAR byte with '?', then truncates
-//       to 255 bytes (RFC 37 §3 ABNF). The build of `out` is performed
-//       by L2; the caller does not construct ERROR commands.
+//       (out=ERROR with the reason "400", false, ErrAuthRejected with the
+//       text of err). The caller writes `*out` to the connection verbatim,
+//       then closes the connection.
+//     The client is told only that it was refused; "400" is the ZAP code
+//       for that, which libzmq recognises. The text of err stays on the
+//       server, sanitized: SanitizeReason replaces any non-VCHAR byte with
+//       '?', then truncates to 255 bytes. (Amended 2026-12-23; it used to
+//       be sent to the client.)
 //
 //   Blocking:
 //     The Authorizer runs synchronously inside Receive. It MAY block —
@@ -580,8 +579,9 @@ type ServerState struct { /* unexported */ }
 //                                          possess the long-term secret
 //                                          matching the embedded long-
 //                                          term public).
+//   step 1/3: C' or C of low order  ⇒ ErrLowOrderKey; auth is not asked.
 //   step 3: cmd=INITIATE, all boxes open + auth(...)!=nil
-//                                   ⇒ out=ERROR(reason), done=false,
+//                                   ⇒ out=ERROR("400"), done=false,
 //                                     err=ErrAuthRejected.
 //   any:    cmd=ERROR ⇒ out=nil, done=false, err=ErrPeerError(reason).
 func (s *ServerState) Receive(cmd wire.Command) (out *wire.Command, done bool, err error)
@@ -617,6 +617,8 @@ func (s *ServerState) Close()
 - **`Close` exists only on CURVE.** NULL and PLAIN retain no sensitive
   material after the handshake. CURVE retains transient secret keys,
   shared keys, and the cookie key; these need explicit zeroization.
+  F4 calls it, through `security.Wipe`, when the connection is closed or
+  the handshake fails.
 - **`Rand` is injectable.** CURVE handshake bytes are not
   byte-deterministic under a real RNG — every run produces different
   HELLO/WELCOME/INITIATE bytes. To pin the codec under vector tests,
@@ -934,14 +936,15 @@ wrapped via `fmt.Errorf("%w: ...", ErrXxx)`. Cross-mechanism sentinels
 | `ErrAlreadyDone` | `Start` or `Receive` called after a previous successful completion. (`Wrap`/`Unwrap` remain valid after Done — that is the whole point of post-handshake encryption.) |
 | `ErrAlreadyFailed` | Any method called after a previous error. |
 | `ErrUnexpectedCommand` | Peer sent a command whose name is not the one expected in the current state (and is not `ERROR`). |
-| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason **as received** — bytes outside `0x21–0x7E` are not stripped before wrapping (the parse-side sanity check rejects sizes >255 with `ErrMalformed*`, but does not VCHAR-filter). Loggers and UIs SHOULD treat the wrapped reason as untrusted, peer-controlled input. |
-| `ErrAuthRejected` | (Server only.) Authorizer returned a non-nil error for INITIATE. The wrapped string includes the authorizer's reason. Returned alongside a non-nil `out` containing the ERROR command to send. |
+| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason quoted as by `%q`, so that it cannot forge log lines. It is untrusted, peer-controlled input. |
+| `ErrAuthRejected` | (Server only.) Authorizer returned a non-nil error for INITIATE. The wrapped string includes the authorizer's reason. Returned alongside a non-nil `out` containing the ERROR command to send, whose reason is `400`. |
 | `ErrMalformedHello` | Server: HELLO does not parse per RFC 26 §5.2 (wrong size, bad version, non-zero padding). |
 | `ErrMalformedWelcome` | Client: WELCOME does not parse per §5.3 (wrong size). |
 | `ErrMalformedInitiate` | Server: INITIATE outer structure does not parse per §5.4. |
 | `ErrMalformedReady` | Client: READY outer structure does not parse per §5.5. |
 | `ErrMalformedMessage` | Either: MESSAGE structure (size, command name) does not parse per §6. |
 | `ErrBoxOpen` | `nacl/box.Open` (or `nacl/secretbox.Open`) returned `false` — auth tag failure. Wraps a description of which box failed (HELLO outer, WELCOME outer, INITIATE outer, vouch, READY, MESSAGE, cookie). |
+| `ErrLowOrderKey` | A public key of the peer (`C`, `C'`, `S` or `S'`) is a low-order point. X25519 gives zero for it whatever the secret, so using one proves nothing. |
 | `ErrCookieMismatch` | INITIATE cookie opens but its inner `(c', s')` does not match this server's recorded handshake state. Indicates a forged or replayed INITIATE. |
 | `ErrNonceReused` | Incoming MESSAGE short-nonce ≤ last recorded receive nonce. |
 | `ErrNonceExhausted` | Outgoing send nonce would wrap past 2^64-1. |
@@ -951,9 +954,8 @@ wrapped via `fmt.Errorf("%w: ...", ErrXxx)`. Cross-mechanism sentinels
 **Server abort with notification.** When the server returns
 `ErrAuthRejected`, the corresponding `out *wire.Command` contains the
 ERROR command to send. Same convention as F2b. Malformed-* paths and
-crypto-failure paths do **not** emit ERROR — they are treated as local
-fatal errors and let F4 close the connection silently. Implementation
-choice, revisable in F4 interop based on libzmq behavior.
+crypto-failure paths return no `out`; F4 then sends an ERROR with a fixed
+reason (04 §6.2).
 
 **No panics**, except `NewServer(opts)` with `opts.Authorizer == nil` —
 calling NewServer without an authorizer is always a programming error
@@ -1036,7 +1038,7 @@ FAILED). After Close, every configuration becomes CLOSED (returning
                     │   call Authorizer(peerLongPub, meta)    │
                     │     err == nil  ⇒ emit READY (afterReady│
                     │                    box of meta), DONE   │
-                    │     err != nil  ⇒ emit ERROR(reason),   │
+                    │     err != nil  ⇒ emit ERROR("400"),    │
                     │                    FAILED, return        │
                     │                    (out, ErrAuthRejected)│
                     │   any crypto/cookie failure ⇒ FAILED    │
@@ -1101,12 +1103,14 @@ only place where the server emits both `out` and `err`.
   inner does not match).
 - `Receive(INITIATE with tampered vouch)` → `ErrBoxOpen`.
 - `Receive(INITIATE with valid crypto, auth rejects)` → `out=ERROR`,
-  `err=ErrAuthRejected`. The reason in encoded ERROR matches the
-  authorizer's error string (sanitized, ≤255 bytes).
+  `err=ErrAuthRejected`. The reason in encoded ERROR is `400`; `err` has
+  the authorizer's error string (sanitized, ≤255 bytes).
 - `Receive(INITIATE)` with auth that returns long error (>255 bytes) →
-  reason in encoded ERROR is sanitized + truncated.
+  its text in `err` is sanitized + truncated.
 - `Receive(INITIATE)` with auth that returns reason containing non-VCHAR
-  → reason has those bytes replaced with `'?'`.
+  → its text in `err` has those bytes replaced with `'?'`.
+- A low-order `C` or `C'` (server), `S` or `S'` (client) → `ErrLowOrderKey`;
+  the Authorizer is not asked.
 - `Receive(INITIATE)` from AWAIT_HELLO → `ErrUnexpectedCommand`.
 - `Receive(ERROR)` from any state → `ErrPeerError`.
 - `Receive(*)` after DONE → `ErrAlreadyDone`.
@@ -1181,7 +1185,7 @@ only place where the server emits both `out` and `err`.
 
 - `TestCurveAuthRejectProperty`: same setup, server with rejecting
   Authorizer. Verify server returns `(out=ERROR_cmd, err=ErrAuthRejected)`,
-  reason equals the authorizer's error string, client.Receive of that
+  reason equals `400`, client.Receive of that
   ERROR returns `ErrPeerError` whose `.Error()` contains the reason,
   both states are FAILED.
 

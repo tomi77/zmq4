@@ -143,6 +143,10 @@ func phase1(items []pollEntry) []Event {
 			if pp := item.base.replyPipe(); pp != nil && !item.base.closed() && (len(pp.inCh) > 0 || pp.inChClosed.Load()) {
 				got |= POLLIN
 			}
+		} else if item.events&POLLIN != 0 && item.base.readable != nil {
+			if item.base.readable() {
+				got |= POLLIN
+			}
 		} else if item.events&POLLIN != 0 {
 			if item.base.pipes.departedReadable() || len(item.base.inbox) > 0 {
 				got |= POLLIN
@@ -179,13 +183,17 @@ func phase1(items []pollEntry) []Event {
 //	timeout = 0  → non-blocking snapshot
 //	timeout > 0  → block up to timeout; (nil, nil) when expired
 //
-// Returns (nil, ErrClosed) if any registered socket is closed during the call.
+// Returns (nil, ErrClosed) if any registered socket is closed, before or during
+// the call.
 // Returns (nil, nil) immediately when no sockets are registered.
 func (p *Poller) Poll(timeout time.Duration) ([]Event, error) {
 	if len(p.items) == 0 {
 		return nil, nil
 	}
 
+	if anyClosed(p.items) {
+		return nil, ErrClosed
+	}
 	ready := phase1(p.items)
 	if len(ready) > 0 || timeout == 0 {
 		return ready, nil
@@ -196,34 +204,52 @@ func (p *Poller) Poll(timeout time.Duration) ([]Event, error) {
 		deadline = time.Now().Add(timeout)
 	}
 
+	var woke reflect.Value // the signal that ended the last wait
 	for {
 		var timerCh <-chan time.Time // nil when timeout < 0 → blocks forever
 		if timeout > 0 {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				return nil, nil
-			}
-			timerCh = time.After(remaining)
+			timerCh = time.After(time.Until(deadline))
 		}
 
 		cases, tags := buildCases(p.items, timerCh)
+		if anyClosed(p.items) {
+			passOn(woke)
+			return nil, ErrClosed
+		}
 		// Scan after buildCases has taken the added channels: a peer that joined
-		// earlier is seen here, a later one wakes the select.
+		// earlier is seen here, a later one wakes the select. Scan before looking
+		// at the deadline, or a signal just taken would be lost.
 		if ready = phase1(p.items); len(ready) > 0 {
+			passOn(woke)
 			return ready, nil
+		}
+		if timeout > 0 && !time.Now().Before(deadline) {
+			return nil, nil
 		}
 		chosen, _, _ := reflect.Select(cases)
 
+		woke = reflect.Value{}
 		switch tags[chosen] {
 		case tagTimeout:
 			return nil, nil
 		case tagClose:
 			return nil, ErrClosed
-		case tagRebuild, tagWakeup:
-			// A peer joined or a queue changed (or a dead pipe sent a stale
-			// signal); rebuild and scan again.
+		case tagWakeup:
+			// A queue changed (or a dead pipe sent a stale signal).
+			woke = cases[chosen].Chan
+		case tagRebuild:
+			// A peer joined; rebuild and scan again.
 		}
 	}
+}
+
+func anyClosed(items []pollEntry) bool {
+	for _, item := range items {
+		if item.base.closed() {
+			return true
+		}
+	}
+	return false
 }
 
 // buildCases constructs the reflect.SelectCase slice for Phase 2.
@@ -273,4 +299,11 @@ func buildCases(items []pollEntry, timerCh <-chan time.Time) ([]reflect.SelectCa
 	}
 
 	return cases, tags
+}
+
+// passOn hands a consumed signal to other Pollers: it wakes only one waiter.
+func passOn(woke reflect.Value) {
+	if woke.IsValid() {
+		woke.TrySend(reflect.Zero(woke.Type().Elem()))
+	}
 }

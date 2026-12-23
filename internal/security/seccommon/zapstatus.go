@@ -9,3 +9,7 @@ func ZAPStatus(code string) string {
 	}
 	return "500"
 }
+
+// AuthRefused is the reason of the ERROR sent to a client that the server's own
+// callback refused: the ZAP code for that, which libzmq recognises.
+const AuthRefused = "400"

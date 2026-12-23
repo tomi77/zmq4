@@ -109,7 +109,10 @@ stops reading does not hold up the others; what follows applies to them once
 every queue is full. When a send queue is full, `PUB` and `XPUB` drop the message
 for that peer. The other sending sockets make `Send` wait until there is room, the context is done
 or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
-`PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. Unlike
+`PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. `SUB`
+and `XSUB` (`XSUB.Send` included) always wait too: they send only subscriptions,
+which are never dropped. `XSUB.Send` queues its frame for every peer or for none,
+so one full queue delays it for all of them. Unlike
 `libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.
 
 A full receive queue stops reading from that peer, which pushes back on the
@@ -165,6 +168,8 @@ for _, ev := range ready {
 A `Poller` belongs to one goroutine. `POLLOUT` means that some peer has room in
 its queue, whatever the `REQ`/`REP` turn is. `PUB` and `XPUB` are always ready
 for `POLLOUT`; `XPUB` is ready for `POLLIN` while subscriptions wait for `Recv`.
+`SUB` is not ready for messages of a topic it has unsubscribed from, nor while
+another goroutine is in its `Recv`.
 `REQ` is ready for `POLLIN` only for the reply it is waiting for, or when the
 peer it asked is gone.
 
@@ -202,6 +207,12 @@ clientOptions := curve.ClientOptions{
 	OurSecretKey: &clientSec,
 }
 ```
+
+A client that the callback refuses is told only `400`, the ZAP code for a failed
+authentication; the error of the callback is in the server's
+`EventHandshakeFailed`. `Bind` returns an error for options that cannot work on a
+server: `ErrSecurityMismatch` for `WithPLAIN` and `WithCURVE`, and another one for
+`WithCURVEServer` without keys.
 
 See [`examples/curve-security/`](./examples/curve-security/) for a self-contained CURVE example.
 

@@ -188,7 +188,7 @@ func TestCurveAuthRejectProperty(t *testing.T) {
 			return false
 		}
 		ec, perr := wire.ParseError(*out)
-		if perr != nil || ec.Reason != "denied" {
+		if perr != nil || ec.Reason != "400" {
 			t.Logf("ERROR reason = %q (parse err=%v)", ec.Reason, perr)
 			return false
 		}

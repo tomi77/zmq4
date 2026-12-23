@@ -36,7 +36,7 @@ func TestZAPRefusalReasonIsStatusCode(t *testing.T) {
 				req := zmq4.NewREQ(m.client)
 				defer req.Close()
 				err := req.Connect(ctx, ep)
-				if err == nil || !strings.HasSuffix(err.Error(), "peer ERROR: "+tc.code) {
+				if err == nil || !strings.HasSuffix(err.Error(), `peer ERROR: "`+tc.code+`"`) {
 					t.Fatalf("Connect = %v; want the reason %s", err, tc.code)
 				}
 			})

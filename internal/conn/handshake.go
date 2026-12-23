@@ -19,7 +19,8 @@ import (
 // emitERROR is a best-effort ERROR-command emitter used by the handshake
 // driver to inform the peer of a local abort before tearing down the
 // conn. RFC 23 §6 caps the reason at one octet length prefix (255 B);
-// emitERROR truncates silently. All write/encode errors are swallowed —
+// emitERROR truncates silently. reason must be VCHAR only (no spaces) and
+// say nothing about our internals. All write/encode errors are swallowed —
 // the conn is being torn down regardless.
 func emitERROR(fw *wire.FrameWriter, reason string) {
 	if len(reason) > 255 {
@@ -35,6 +36,12 @@ func emitERROR(fw *wire.FrameWriter, reason string) {
 	}
 	_ = fw.WriteFrame(wire.Frame{Kind: wire.FrameCommand, Body: body})
 }
+
+// Reasons of the ERRORs that do not come from the mechanism.
+const (
+	reasonFailed   = "handshake-failed"
+	reasonMetadata = "metadata-exceeds-cap"
+)
 
 // runWithCtxDeadline executes fn while a watcher goroutine bridges
 // ctx cancellation to raw.SetDeadline. ctx MUST carry a deadline; if
@@ -202,13 +209,16 @@ func errorReason(cmd *wire.Command) (string, error) {
 	return ec.Reason, err
 }
 
-// errAbandoned says that receive gave up on a mechanism that had not returned.
-var errAbandoned = errors.New("conn: handshake abandoned")
+// abandoned says that the handshake ended with ctx. The mechanism may still be
+// running then, so receive sees to wiping its keys.
+type abandoned struct{ error }
+
+func (a abandoned) Unwrap() error { return a.error }
 
 // receive calls mech.Receive, which may run application code (a ZAP handler, an
 // authenticator) that no deadline on the connection can interrupt. If ctx is
-// done first the call is left to finish on its own, and mech must not be used
-// again.
+// done first the call is left to finish on its own, mech must not be used again,
+// and the error is an abandoned.
 func receive(ctx context.Context, mech security.Mechanism, cmd wire.Command) (*wire.Command, bool, error) {
 	type result struct {
 		out  *wire.Command
@@ -224,11 +234,16 @@ func receive(ctx context.Context, mech security.Mechanism, cmd wire.Command) (*w
 	case r := <-ch:
 		// A mechanism that heeds ctx fails at the moment ctx is done.
 		if r.err != nil && ctx.Err() != nil {
-			return nil, false, errAbandoned
+			security.Wipe(mech)
+			return nil, false, abandoned{ctx.Err()}
 		}
 		return r.out, r.done, r.err
 	case <-ctx.Done():
-		return nil, false, errAbandoned
+		go func() {
+			<-ch
+			security.Wipe(mech)
+		}()
+		return nil, false, abandoned{ctx.Err()}
 	}
 }
 
@@ -245,8 +260,8 @@ func receive(ctx context.Context, mech security.Mechanism, cmd wire.Command) (*w
 //   - on peer ERROR, returns wrapped ErrHandshakeFail with the reason;
 //   - enforces metadata cap on READY/INITIATE commands; on overflow,
 //     emits ERROR and returns ErrMetadataTooLarge;
-//   - on mech.Receive error, emits ERROR and returns wrapped
-//     ErrHandshakeFail.
+//   - on mech.Receive error, emits the ERROR the mechanism built, or one
+//     with a fixed reason, and returns wrapped ErrHandshakeFail.
 //
 // fw is the shared FrameWriter on raw (also used by emitERROR for
 // abort signalling). mech is the local Mechanism (already constructed
@@ -277,25 +292,26 @@ func runHandshakeLoop(ctx context.Context, raw net.Conn, fw *wire.FrameWriter, m
 			if perr != nil {
 				return fmt.Errorf("%w: malformed peer ERROR: %v", ErrHandshakeFail, perr)
 			}
-			return fmt.Errorf("%w: peer ERROR: %s", ErrHandshakeFail, ec.Reason)
+			return fmt.Errorf("%w: peer ERROR: %q", ErrHandshakeFail, ec.Reason)
 		}
 		if isMetadataBearing(cmd.Name) && len(cmd.Data) > cfg.maxMetadataSize {
-			emitERROR(fw, "metadata exceeds cap")
+			emitERROR(fw, reasonMetadata)
 			return fmt.Errorf("%w: %s body=%dB cap=%dB",
 				ErrMetadataTooLarge, cmd.Name, len(cmd.Data), cfg.maxMetadataSize)
 		}
 		out, done, err := receive(ctx, mech, cmd)
-		if errors.Is(err, errAbandoned) {
-			return fmt.Errorf("%w: mech.Receive: %w", ErrHandshakeFail, ctx.Err())
+		if _, ok := err.(abandoned); ok {
+			return fmt.Errorf("%w: mech.Receive: %w", ErrHandshakeFail, err)
 		}
 		if err != nil {
-			// A ZAP refusal goes out as the bare status code, which is what
-			// peers such as libzmq look for.
-			if ec, perr := errorReason(out); perr == nil && errors.Is(err, security.ErrZAPDenied) {
-				emitERROR(fw, ec)
-			} else {
-				emitERROR(fw, err.Error())
+			// A mechanism that refuses the peer says so in out, with a bare
+			// status code, which is what peers such as libzmq look for. The
+			// error itself is for our side only.
+			reason, perr := errorReason(out)
+			if perr != nil {
+				reason = reasonFailed
 			}
+			emitERROR(fw, reason)
 			return fmt.Errorf("%w: mech.Receive: %v", ErrHandshakeFail, err)
 		}
 		if out != nil {
@@ -340,7 +356,8 @@ func isMetadataBearing(name string) bool {
 //
 // On success, returns a *Conn ready for ReadFrame/WriteFrame; raw is
 // owned by *Conn (Close releases it). On failure, raw is closed by F4
-// and the error is returned (wrapped with %w).
+// and the error is returned (wrapped with %w). The keys of mech are zeroed when
+// the *Conn is closed, or when the handshake fails.
 func ClientHandshake(ctx context.Context, raw net.Conn,
 	mech security.ClientMechanism, opts ...Option) (*Conn, error) {
 	return doHandshake(ctx, raw, mech, mech, greetingRoleClient, opts)
@@ -392,7 +409,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		if activeMech != nil {
 			startCmd, err := activeMech.Start()
 			if err != nil {
-				emitERROR(fw, err.Error())
+				emitERROR(fw, reasonFailed)
 				return fmt.Errorf("%w: mech.Start: %v", ErrHandshakeFail, err)
 			}
 			body, err := wire.EncodeCommand(startCmd)
@@ -445,7 +462,11 @@ func doHandshake(ctx context.Context, raw net.Conn,
 				}()
 			}
 		}
-		// 3. Drive the loop.
+		// 3. Drive the loop. It may write, and nothing may get ahead of the
+		// greeting.
+		if greetingDone != nil {
+			<-greetingDone
+		}
 		if err := runHandshakeLoop(ctx, raw, fw, mech, cfg); err != nil {
 			return err // readyWritten goroutine is unblocked by raw.Close() in the error path
 		}
@@ -489,7 +510,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			c.live = &liveness{raw: raw}
 			if cfg.heartbeatInterval > 0 {
 				c.probeTTL = pingTTL(cfg.heartbeatInterval, cfg.heartbeatTimeout)
-				c.live.maxIdle = cfg.heartbeatInterval + cfg.heartbeatTimeout
+				c.live.maxIdle = addDurations(cfg.heartbeatInterval, cfg.heartbeatTimeout)
 			}
 			source = c.live
 		}
@@ -499,6 +520,9 @@ func doHandshake(ctx context.Context, raw net.Conn,
 
 	if err != nil {
 		_ = raw.Close()
+		if !errors.As(err, new(abandoned)) {
+			security.Wipe(mech)
+		}
 		return nil, err
 	}
 	// Started only now, so that no failure path has to stop it.

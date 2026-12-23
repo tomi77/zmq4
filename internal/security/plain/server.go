@@ -28,9 +28,9 @@ type ServerState struct {
 }
 
 // Authenticator decides whether to accept a (username, password) pair.
-// Returning nil ⇒ WELCOME. Returning non-nil ⇒ ERROR (reason = err.Error()
-// after sanitization). Runs synchronously; must not do I/O or take
-// locks held elsewhere.
+// Returning nil ⇒ WELCOME. Returning non-nil ⇒ ERROR with the reason "400": the
+// client is told only that it was refused, the text of the error stays on this
+// side. Runs synchronously; must not do I/O or take locks held elsewhere.
 type Authenticator func(username, password []byte) error
 
 // NewServer constructs a server. auth must not be nil; passing nil is
@@ -151,17 +151,16 @@ func (s *ServerState) Receive(cmd wire.Command) (out *wire.Command, done bool, e
 	return nil, false, fmt.Errorf("%w: %q (expected INITIATE)", ErrUnexpectedCommand, cmd.Name)
 }
 
-// failAuthRejected encodes an ERROR command carrying the authenticator's
-// reason and marks the state as failed. The caller MUST send the
-// returned out command before closing the connection.
+// failAuthRejected encodes an ERROR command, puts the authenticator's
+// reason in the error and marks the state as failed. The caller MUST send
+// the returned out command before closing the connection.
 func (s *ServerState) failAuthRejected(authErr error) (*wire.Command, bool, error) {
 	s.failed = true
-	reason := seccommon.SanitizeReason(authErr.Error())
-	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
+	errCmd, encErr := wire.ErrorCommand{Reason: seccommon.AuthRefused}.Encode()
 	if encErr != nil {
 		return nil, false, fmt.Errorf("plain: encode ERROR: %w", encErr)
 	}
-	return &errCmd, false, fmt.Errorf("%w: %s", ErrAuthRejected, reason)
+	return &errCmd, false, fmt.Errorf("%w: %s", ErrAuthRejected, seccommon.SanitizeReason(authErr.Error()))
 }
 
 func (s *ServerState) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
@@ -181,7 +180,7 @@ func (s *ServerState) failPeerError(cmd wire.Command) error {
 	if perr != nil {
 		return fmt.Errorf("%w: malformed ERROR: %v", ErrPeerError, perr)
 	}
-	return fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
+	return fmt.Errorf("%w: %q", ErrPeerError, ec.Reason)
 }
 
 // ZAPUserID returns the User-Id of the ZAP reply that accepted the peer.

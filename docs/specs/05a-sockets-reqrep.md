@@ -131,7 +131,9 @@ options panics at construction time.
 
 Bind-side and Connect-side security options are checked at use time:
 `WithPLAINServer` on a socket that only ever calls `Connect` returns
-`ErrSecurityMismatch` at the first `Connect` call. This is not a
+`ErrSecurityMismatch` at the first `Connect` call, and `Bind` returns it for
+a client-side option. `Bind` also fails for CURVE server options with a key
+missing. This is not a
 compile-time error because the same socket may both Bind and Connect
 (legal in ZMTP for DEALER/ROUTER patterns).
 
@@ -398,7 +400,9 @@ type socketBase struct {
 ```
 
 `socketBase.bind(ctx, endpoint, socketType string)`:
-1. Calls `transport.Listen(ctx, endpoint)` → `net.Listener`.
+1. Builds a server mechanism to check the options; an error is returned, with
+   `EventBindFailed`. Then calls `transport.Listen(ctx, endpoint)` →
+   `net.Listener`.
 2. Launches acceptor goroutine (`sb.wg.Add(1)`). Returns immediately
    after listener is open (non-blocking).
 3. Acceptor loop:
@@ -950,3 +954,9 @@ frames after it belong to the reply. Operations on a closed socket return
 **Amendment (2026-12-23, unasked input).** A `REQ` pipe whose receive queue is
 full drops what arrives instead of holding up its reader, which would never
 learn that the peer has left. Only the first message can be a reply.
+
+**Amendment (2026-12-23, review).** `REQ` ignores a reply that lacks the empty
+delimiter frame, as libzmq does; the pass-through for such replies is gone. One
+`REQ.Recv` runs at a time. A failed write ends the use of a connection whatever
+the error. Messages of departed peers take turns with those of peers that were
+connected when they left, so neither starves and a successor never overtakes.

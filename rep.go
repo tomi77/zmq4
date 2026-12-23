@@ -33,6 +33,9 @@ func (s *REP) Connect(ctx context.Context, endpoint string) error {
 // Recv fair-queues across all pipes, extracts routing envelope, returns payload.
 // Returns ErrState if already in "recv" state (i.e. must Send before receiving again).
 func (s *REP) Recv(ctx context.Context) (Message, error) {
+	if s.base.closed() {
+		return nil, ErrClosed
+	}
 	s.mu.Lock()
 	if s.recv {
 		s.mu.Unlock()

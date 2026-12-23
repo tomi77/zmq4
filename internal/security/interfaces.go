@@ -83,6 +83,14 @@ type ClientMechanism interface {
 	Start() (wire.Command, error)
 }
 
+// Wipe zeroes the keys that m holds, if it holds any: only the CURVE states have
+// a Close. Nothing else may be using m, and m is of no use afterwards.
+func Wipe(m Mechanism) {
+	if c, ok := m.(interface{ Close() }); ok {
+		c.Close()
+	}
+}
+
 // ZAPCaller is satisfied by *zap.Client. Server-side mechanisms receive it
 // via ConfigureZAP and call it during the authentication step of the handshake.
 type ZAPCaller interface {

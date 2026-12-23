@@ -156,11 +156,11 @@ Zero overhead when `monitorCh == nil` (single nil-pointer check, inlineable).
 | Call site | Condition | Event emitted | Endpoint value |
 |-----------|-----------|---------------|----------------|
 | `bind()` | listener opened | `EventListening` | argument `endpoint` |
-| `bind()` | listener error | `EventBindFailed` + `Err` | argument `endpoint` |
+| `bind()` | listener error, or options that no server can work with | `EventBindFailed` + `Err` | argument `endpoint` |
 | `acceptLoop()` | `ln.Accept()` error (retried unless the listener is closed) | `EventAcceptFailed` + `Err` | `ln.Addr().String()` |
 | `doServerHandshake()` | before handshake | `EventAccepted` | `raw.RemoteAddr().String()` |
 | `doServerHandshake()` | handshake OK | `EventHandshakeSucceeded` | `raw.RemoteAddr().String()` |
-| `doServerHandshake()` | handshake error | `EventHandshakeFailed` + `Err` | `raw.RemoteAddr().String()` |
+| `doServerHandshake()` | handshake error, or no mechanism could be built | `EventHandshakeFailed` + `Err` | `raw.RemoteAddr().String()` |
 | `connect()` | dial OK | `EventConnected` | argument `endpoint` |
 | `connect()` | dial error | `EventConnectFailed` + `Err` | argument `endpoint` |
 | `connect()` | handshake OK | `EventHandshakeSucceeded` | argument `endpoint` |

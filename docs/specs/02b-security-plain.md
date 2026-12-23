@@ -128,8 +128,8 @@ import "github.com/tomi77/zmq4/internal/wire"
 
 // Authenticator decides whether to accept a (username, password) pair on
 // the server side. Returning nil ⇒ server replies WELCOME and continues.
-// Returning a non-nil error ⇒ server replies ERROR with the error's
-// message as reason (truncated to 255 bytes per RFC 37 §3 ABNF).
+// Returning a non-nil error ⇒ server replies ERROR with the reason "400";
+// the error's message stays on the server.
 //
 // The callback runs synchronously inside ServerState.Receive. It MUST
 // NOT do I/O, take locks held elsewhere, or call back into the State.
@@ -203,7 +203,7 @@ func NewServer(auth Authenticator, localMetadata wire.Metadata) *ServerState
 // Server has no Start — it is purely reactive.
 //
 //   step 1: cmd=HELLO, auth(...)==nil ⇒ out=WELCOME, done=false, err=nil
-//   step 1: cmd=HELLO, auth(...)!=nil ⇒ out=ERROR(reason), done=false,
+//   step 1: cmd=HELLO, auth(...)!=nil ⇒ out=ERROR("400"), done=false,
 //                                        err=ErrAuthRejected (caller MUST
 //                                        send out, then close).
 //   step 3: cmd=INITIATE              ⇒ out=READY, done=true, err=nil
@@ -292,13 +292,14 @@ func parseWelcome(cmd wire.Command) error  // verifies name + empty body
 not need its own type — `client.go` and `server.go` build the
 `wire.Command` directly.
 
-`ERROR` is encoded/decoded via the existing `wire.ErrorCommand`. Reasons
-returned by the `Authenticator` are truncated (and stripped of non-VCHAR
-bytes) before encoding to satisfy `error-reason = OCTET 0*255VCHAR`; the
-truncation rule lives in `codec.go` next to a small helper:
+`ERROR` is encoded/decoded via the existing `wire.ErrorCommand`. A client
+that the `Authenticator` rejects gets the reason `400`, the ZAP code that
+libzmq recognises, and nothing of the authenticator's text (amended
+2026-12-23). That text goes only into the returned `ErrAuthRejected`,
+truncated and stripped of non-VCHAR bytes by a small helper:
 
 ```go
-// sanitizeReason makes s safe to put inside an ERROR command: replaces
+// sanitizeReason makes s safe to log or to put inside an ERROR: replaces
 // any non-VCHAR byte with '?', then truncates to 255 bytes.
 func sanitizeReason(s string) string
 ```
@@ -365,8 +366,8 @@ wrapped via `fmt.Errorf("%w: ...", ErrXxx)` so callers can use
 | `ErrAlreadyDone` | Any method called after a previous successful completion. |
 | `ErrAlreadyFailed` | Any method called after a previous error. |
 | `ErrUnexpectedCommand` | Peer sent a command whose name is not the one expected in the current state (and is not `ERROR`). |
-| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason. |
-| `ErrAuthRejected` | (Server only.) Authenticator returned a non-nil error for HELLO. The wrapped string includes the authenticator's reason. Returned alongside a non-nil `out` containing the ERROR command to send. |
+| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason, quoted. |
+| `ErrAuthRejected` | (Server only.) Authenticator returned a non-nil error for HELLO. The wrapped string includes the authenticator's reason. Returned alongside a non-nil `out` containing the ERROR command to send, whose reason is `400`: the client is told only that it was refused. |
 | `ErrMalformedHello` | Server: HELLO body fails to parse as `username password` per §3 ABNF. |
 | `ErrMalformedWelcome` | Client: WELCOME has a non-empty body. |
 | `ErrMalformedInitiate` | Server: INITIATE body fails `wire.ParseMetadata`. |
@@ -488,12 +489,12 @@ emits `out` and `err` simultaneously.
 - `NewServer(nil, ...)` panics.
 - `Receive(HELLO)` with auth-accepts-all → `out=WELCOME`, `done=false`.
 - `Receive(HELLO)` with auth that returns `errors.New("nope")` →
-  `out=ERROR("nope")`, `done=false`, `err=ErrAuthRejected`. The reason
-  in the encoded ERROR equals `"nope"`.
-- `Receive(HELLO)` with auth returning a long error (>255 bytes) → reason
-  in encoded ERROR is sanitized + truncated to 255 bytes.
+  `out=ERROR("400")`, `done=false`, `err=ErrAuthRejected` containing
+  `"nope"`.
+- `Receive(HELLO)` with auth returning a long error (>255 bytes) → its
+  text in `err` is sanitized + truncated to 255 bytes.
 - `Receive(HELLO)` with auth returning a reason containing non-VCHAR
-  (`\n`, `\x00`) → reason in encoded ERROR has those bytes replaced with
+  (`\n`, `\x00`) → its text in `err` has those bytes replaced with
   `'?'`.
 - `Receive(INITIATE)` from AWAIT_INITIATE → `out=READY` with our
   metadata, `done=true`.
@@ -534,9 +535,9 @@ TestPlainHappyPathProperty(seed) :
 `func(u,p) error { return errors.New("denied") }`. Verifies:
 
 - `server.Receive(HELLO)` returns `(out=ERROR_cmd, err=ErrAuthRejected)`.
-- The encoded ERROR's reason equals `"denied"`.
+- The encoded ERROR's reason equals `"400"`.
 - A subsequent `client.Receive(ERROR_cmd)` returns
-  `err=ErrPeerError` whose `.Error()` contains `"denied"`.
+  `err=ErrPeerError` whose `.Error()` contains `"400"`.
 - Both states are now FAILED; further Receive calls return
   `ErrAlreadyFailed` / `ErrAlreadyDone` as appropriate.
 

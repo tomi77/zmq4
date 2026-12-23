@@ -182,7 +182,7 @@ via `fmt.Errorf("%w: ...", ErrXxx)` so callers can use `errors.Is`.
 | `ErrAlreadyDone` | `Receive` called after a previous successful completion. |
 | `ErrAlreadyFailed` | Any method called after a previous error. |
 | `ErrUnexpectedCommand` | Peer sent a command whose name is neither `READY` nor `ERROR` during the handshake. |
-| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason. |
+| `ErrPeerError` | Peer sent an `ERROR` command. The wrapped string includes the peer's reason, quoted. |
 | `ErrMalformedReady` | Peer's `READY` command-data fails to parse as metadata (delegates to `wire.ParseReady`). |
 
 **Not in scope:** ZAP rejection paths (F6), Socket-Type compatibility checks

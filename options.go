@@ -59,6 +59,16 @@ type socketConfig struct {
 	reconnectMax time.Duration
 }
 
+// checkServer reports options that no server can work with.
+func (cfg *socketConfig) checkServer(socketType string) error {
+	mech, err := cfg.serverMechFactory(socketType)
+	if err != nil {
+		return err
+	}
+	security.Wipe(mech)
+	return nil
+}
+
 // localMeta returns the metadata this socket advertises in handshake as
 // a map[string]string. Always includes Socket-Type; includes Identity
 // only if set.
@@ -146,7 +156,8 @@ func WithNULL() Option {
 	}
 }
 
-// WithPLAIN configures PLAIN client-side credentials (Connect side).
+// WithPLAIN configures PLAIN client-side credentials (Connect side). Bind then
+// fails with [ErrSecurityMismatch].
 func WithPLAIN(username, password string) Option {
 	return func(cfg *socketConfig) {
 		cfg.clientMechFactory = func(socketType string) (security.ClientMechanism, error) {
@@ -159,7 +170,9 @@ func WithPLAIN(username, password string) Option {
 }
 
 // WithPLAINServer configures PLAIN server-side authentication (Bind side).
-// With a nil auth every client is rejected, unless [WithZAPDomain] decides.
+// With a nil auth every client is rejected, unless [WithZAPDomain] decides. A
+// rejected client is not told the error that auth returned; it is in the
+// [EventHandshakeFailed] of the server.
 func WithPLAINServer(auth plain.Authenticator) Option {
 	if auth == nil {
 		auth = func(_, _ []byte) error { return errNoAuthCallback }
@@ -174,7 +187,8 @@ func WithPLAINServer(auth plain.Authenticator) Option {
 	}
 }
 
-// WithCURVE configures CURVE client-side keys (Connect side).
+// WithCURVE configures CURVE client-side keys (Connect side). Bind then fails
+// with [ErrSecurityMismatch].
 func WithCURVE(opts curve.ClientOptions) Option {
 	return func(cfg *socketConfig) {
 		cfg.clientMechFactory = func(socketType string) (security.ClientMechanism, error) {
@@ -189,7 +203,9 @@ func WithCURVE(opts curve.ClientOptions) Option {
 }
 
 // WithCURVEServer configures CURVE server-side keys (Bind side). Without an
-// Authorizer every client is rejected, unless [WithZAPDomain] decides.
+// Authorizer every client is rejected, unless [WithZAPDomain] decides. A
+// rejected client is not told the error that the Authorizer returned; it is in
+// the [EventHandshakeFailed] of the server. Bind fails if a key is missing.
 func WithCURVEServer(opts curve.ServerOptions) Option {
 	if opts.Authorizer == nil {
 		opts.Authorizer = func(curve.PublicKey, wire.Metadata) error { return errNoAuthCallback }
@@ -303,9 +319,19 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
 // for the next one, up to the send high-water mark. PUSH, DEALER and PAIR queue
 // for it only when no other peer is connected; ROUTER, PUB and XPUB queue for
-// the peer a message is meant for, whoever else is connected. REQ, REP, SUB and
-// XSUB discard theirs, and SUB and XSUB subscribe again. Data already written
+// the peer a message is meant for, whoever else is connected. ROUTER keeps
+// none for a REQ peer, which would not expect it on a new connection. REQ, REP,
+// SUB and XSUB discard theirs, and SUB and XSUB subscribe again. Data already
+// written
 // can be lost.
+//
+// PUB and XPUB go on filtering by what a lost peer had subscribed to, also on the
+// next connection, so that nothing is missed until the peer has subscribed
+// again. What it no longer wants is sent to it until it cancels that or the
+// connection ends; SUB filters it out, XSUB does not. It does not pile up: a
+// connection that has subscribed to anything leaves only its own subscriptions
+// for the one after it. So if a connection breaks before the peer has repeated
+// all of them, the rest are not covered on the next.
 //
 // A ROUTER or PAIR server can turn a new connection away, for example while it
 // still holds the old one. So after reconnecting to one, the queue is sent only
@@ -353,7 +379,8 @@ func WithRcvHWM(n int) Option {
 }
 
 // WithSndHWMPolicy overrides the default overflow policy for this socket type.
-// PUB and XPUB always drop, and REQ always waits.
+// PUB and XPUB always drop, and REQ always waits. So do SUB and XSUB, with
+// XSUB.Send: all they send is subscriptions, and those are never dropped.
 func WithSndHWMPolicy(p OverflowPolicy) Option {
 	return func(cfg *socketConfig) { cfg.sndOverflow = p }
 }

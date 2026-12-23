@@ -27,7 +27,7 @@ var (
 	ErrUnexpectedCommand = errors.New("null: unexpected command")
 
 	// ErrPeerError is returned when the peer sends an ERROR command.
-	// The wrapped error includes the peer's reason string.
+	// The wrapped error includes the peer's reason string, quoted.
 	ErrPeerError = errors.New("null: peer sent ERROR")
 
 	// ErrMalformedReady is returned when the peer's READY command-data

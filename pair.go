@@ -8,9 +8,9 @@ import (
 )
 
 // PAIR is an exclusive-pair socket. It pairs only with another PAIR peer.
-// Exactly one peer is allowed at a time; a second peer is rejected at handshake
-// with ErrPairAlreadyConnected. After the peer disconnects, PAIR accepts a new
-// connection.
+// Exactly one peer is allowed at a time. A second one that connects to a bound
+// PAIR is closed without being told why, so its Connect may still return nil.
+// After the peer disconnects, PAIR accepts a new connection.
 type PAIR struct {
 	base socketBase
 	mu   sync.Mutex // serialises the check-and-add sequence in exclusivePeer

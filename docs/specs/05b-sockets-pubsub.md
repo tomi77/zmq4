@@ -37,7 +37,8 @@ What F5b explicitly does **not** do:
 - **No HWM tuning.** Per-pipe queue size limits remain at 64 (same as F5a).
   `WithInboundHWM` is deferred to F6.
 - **No subscription trie.** Topic matching uses linear prefix scan. A trie
-  optimisation is deferred to F6 pending profiling evidence.
+  optimisation is deferred to F6 pending profiling evidence. (Superseded, see the
+  last amendment in §9.)
 - **No auto-reconnect.** Pipe death is handled identically to F5a.
 - **No monitoring events.** F6.
 - **No XPUB verbose mode.** libzmq supports forwarding duplicate subscription
@@ -649,6 +650,34 @@ becomes unsendable (not chosen for sending or routing, not `POLLOUT`) but stays
 readable until its reader has drained it and closes the connection. Until then a
 `PAIR` socket does not accept a new peer. This applies to every socket with a
 pipe, not only the ones described here.
+
+### Amendment (2026-12-23): filtering and the order of subscriptions
+
+- **Filter.** Subscriptions are kept in a radix tree (`topicFilter`) instead of the
+  list of §4.1, on the publisher and in `SUB`. Adding one no longer copies the
+  rest, and a lookup costs as much as the topic is long. Lookups take no lock.
+- **Reconnect.** On a publisher that connects, the filter belongs to the endpoint,
+  like its queue: a new connection starts with what the one before it had
+  subscribed to, in addition to its own, so nothing is missed until the peer has
+  subscribed again. Unlike libzmq they do not add up further: a connection that
+  has subscribed to anything leaves only its own subscriptions for the next. What `XPUB.Recv` reports is still per
+  connection: a cancel for each topic when it ends, and new subscribes on the next.
+- **End of a connection.** The writer stops before the loss is reported by
+  `EventDisconnected` or `XPUB.Recv`, so what is sent after that stays queued.
+- **Unmatched cancel.** `Unsubscribe` and `XSUB.Send` do not forward the cancel of
+  a topic that is not subscribed. A libzmq proxy would take it out of another
+  subscriber's count.
+- **Order.** `XSUB.Send` takes its turn with `Subscribe` and `Unsubscribe`: a change
+  is queued for every peer before the next one is recorded. The wait for that
+  ends with the context.
+- **All or nothing.** `XSUB.Send` waits until every live peer has room before it
+  records the change and queues the frame. A send that ends with its context has
+  told no peer, so there is nothing that a later cancel would fail to reach.
+- **`SUB.Recv`** checks a message against the subscriptions again, as those may have
+  changed since it was queued. For the same reason a `Poller` takes messages off
+  the queues of a `SUB` until it finds one that is wanted, which it keeps for
+  `Recv`. It takes none while another goroutine is in `Recv`, and then reports no
+  `POLLIN`. `XSUB` does not filter, as in libzmq.
 
 ## 10. References
 

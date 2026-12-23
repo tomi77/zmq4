@@ -110,6 +110,9 @@ type socketBase struct {
 	retain bool
 	// replyPipe, if set, returns the only pipe Recv reads from, or nil.
 	replyPipe func() *pipe
+	// readable, if set, tells a Poller whether Recv has something to return, on
+	// a socket where a queued message does not have to be that.
+	readable func() bool
 
 	// uniqueIdentity says that peers are addressed by identity, so no two may
 	// share one. identityMu makes checking and adding a peer one step.
@@ -166,6 +169,10 @@ func (sb *socketBase) bind(ctx context.Context, endpoint, socketType string) err
 	defer sb.closeMu.Unlock()
 	if sb.closed() {
 		return ErrClosed
+	}
+	if err := sb.cfg.checkServer(socketType); err != nil {
+		sb.emit(SocketEvent{Type: EventBindFailed, Endpoint: endpoint, Err: err})
+		return err
 	}
 	ln, err := transport.Listen(ctx, endpoint)
 	if err != nil {
@@ -238,6 +245,7 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 
 	mech, err := sb.cfg.serverMechFactory(socketType)
 	if err != nil {
+		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: addr, Err: err})
 		raw.Close()
 		return
 	}
@@ -457,7 +465,7 @@ func (sb *socketBase) close() {
 		// the connection so the remote address is still valid.
 		// Inproc readLoop does NOT call ps.remove on the closeCh path (it lets
 		// close() own cleanup), so inproc pipes are guaranteed to be here.
-		closing := sb.pipes.all()
+		closing := sb.pipes.claim()
 		// Let the writers flush their queues; they share one linger deadline.
 		for _, p := range closing {
 			sb.awaitWriter(p.writerDone)
@@ -473,6 +481,9 @@ func (sb *socketBase) close() {
 		for _, p := range closing {
 			p.wg.Wait()
 		}
+		// A pipe that was lost while lingering is not among them, and its reader
+		// may still have to report it.
+		sb.pipes.readers.Wait()
 		// Seal the monitor channel. Acquire the write lock to block any
 		// concurrent emit() calls (e.g. from a readLoop's onDisconnect that
 		// fired just before closeCh was observed as closed). Once monitorSealed
@@ -526,7 +537,7 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				// Pipe died. Proactively remove to avoid busy-loop in the
 				// inproc case where readLoop's ps.remove may lag behind inCh
 				// closure due to goroutine scheduling.
-				sb.pipes.remove(p)
+				sb.pipes.discard(p)
 				continue
 			}
 		}
@@ -545,13 +556,13 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 				if ok {
 					return msg, p1, nil
 				}
-				sb.pipes.remove(p1)
+				sb.pipes.discard(p1)
 				continue
 			case msg, ok := <-p2.inCh:
 				if ok {
 					return msg, p2, nil
 				}
-				sb.pipes.remove(p2)
+				sb.pipes.discard(p2)
 				continue
 			}
 		}
@@ -578,7 +589,7 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 		if msg == nil {
 			// Dead pipe — proactively remove in case readLoop's ps.remove
 			// hasn't fired yet (inproc scheduling window).
-			sb.pipes.remove(p)
+			sb.pipes.discard(p)
 			continue
 		}
 		return msg, p, nil

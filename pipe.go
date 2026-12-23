@@ -3,6 +3,7 @@ package zmq4
 import (
 	"crypto/rand"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -119,6 +120,11 @@ type pipe struct {
 
 	// room is told when the writer takes a message off outCh. Set by pipeSet.
 	room *roomSignal
+
+	// joined and left order the pipe's arrival and departure within its set,
+	// and claimed says that close() reports its end; all guarded by pipeSet.mu.
+	joined, left uint64
+	claimed      bool
 }
 
 func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow OverflowPolicy) *pipe {
@@ -189,6 +195,7 @@ func linkInproc(a, b *pipe) {
 // socket to stop all goroutines on Close.
 func (p *pipe) start(ps *pipeSet, closeCh <-chan struct{}) {
 	p.wg.Add(2)
+	ps.readers.Add(1)
 	go p.readLoop(ps, closeCh)
 	go p.writeLoop(ps, closeCh)
 }
@@ -199,6 +206,7 @@ func (p *pipe) start(ps *pipeSet, closeCh <-chan struct{}) {
 // after socket.Close) or closeCh is closed.
 func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	defer p.wg.Done()
+	defer ps.readers.Done()
 
 	// Wait for the link decision (inproc vs. conn-based). For non-inproc
 	// pipes markNonInproc() has pre-closed linkReady so this is immediate.
@@ -232,14 +240,9 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		ps.retire(p)
 		if p.onDisconnect != nil {
 			// Peer disconnected (inproc or conn-based): emit EventDisconnected
-			// unless our socket is also shutting down simultaneously.
-			select {
-			case <-closeCh:
-				// Both sides closing at the same time; EventClosed handled by close().
-			default:
-				if p.conn != nil {
-					p.onDisconnect(p.conn.RemoteAddr().String())
-				}
+			// unless a closing socket reports this pipe as EventClosed.
+			if p.conn != nil && !ps.isClaimed(p) {
+				p.onDisconnect(p.conn.RemoteAddr().String())
 			}
 		}
 		// Release the connection and the writer. ps.retire comes first so that a
@@ -376,6 +379,10 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		return
 	}
 	for {
+		// select picks at random: take nothing for a connection known lost.
+		if p.isBroken() {
+			return
+		}
 		select {
 		case pm := <-p.outCh:
 			p.freed()
@@ -458,11 +465,12 @@ func (p *pipe) awaitPeer(ps *pipeSet, closeCh <-chan struct{}) bool {
 // it had sent is still waiting to be read, so the connection is left for
 // readLoop to drain and close. Any other error closes it here.
 func (p *pipe) writeFailed(ps *pipeSet, err error) {
-	if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-		p.conn.Close()
-		return
-	}
+	// The pipe has no writer from here on, whatever the reader learns.
 	p.markBroken()
+	if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+		// Closing discards unread input, so not when the peer has merely left.
+		p.conn.Close()
+	}
 	if p.retain {
 		ps.park(p) // the writer is leaving: the queue is free for a successor
 	}
@@ -613,10 +621,13 @@ func (p *pipe) deliver(pm pipeMsg, closeCh <-chan struct{}) bool {
 		return true
 	}
 	peer := p.peer
+	msg := buildInprocMsg(pm)
+	if peer.accept != nil && !peer.accept(msg[0]) {
+		return true
+	}
 	if peer.dropWhenFull && len(peer.inCh) == cap(peer.inCh) {
 		return true // this writer is the only sender on inCh
 	}
-	msg := buildInprocMsg(pm)
 	select {
 	case peer.inCh <- msg:
 	case <-p.inprocLink.closed:
@@ -754,9 +765,20 @@ type pipeSet struct {
 	nDeparted   atomic.Int32
 	dropInbound bool // set by sockets that never receive from the set
 
+	// While departed is not empty, Recv alternates between it and the live
+	// pipes that were already there when its head left.
+	seq          uint64
+	departedTurn bool
+	liveTurn     int
+	readers      sync.WaitGroup // the readLoop of every pipe started
+
 	// parked holds the send queues of endpoints that have no connection. They
 	// are sent to only while no connected pipe can be.
 	parked []*pipe
+
+	// leaving holds the pipes that Recv has discarded and whose readLoop has not
+	// dealt with the loss yet. close() still owns them.
+	leaving []*pipe
 
 	pipes []*pipe
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
@@ -788,6 +810,8 @@ func (ps *pipeSet) add(p *pipe) {
 		}
 	}
 	p.room = &ps.room // before the writer starts
+	ps.seq++
+	p.joined = ps.seq
 	ps.pipes = append(ps.pipes, p)
 	ps.byID[string(p.identity)] = p
 	if len(ps.pipes) == 1 {
@@ -803,6 +827,22 @@ func (ps *pipeSet) remove(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.removeLocked(p)
+	ps.settled(p)
+}
+
+// discard removes a pipe that Recv has found dead, ahead of its readLoop, which
+// may yet leave the reporting and the cleanup to close().
+func (ps *pipeSet) discard(p *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.removeLocked(p) {
+		ps.leaving = append(ps.leaving, p)
+	}
+}
+
+// settled forgets a discarded pipe. ps.mu must be held.
+func (ps *pipeSet) settled(p *pipe) {
+	ps.leaving = slices.DeleteFunc(ps.leaving, func(q *pipe) bool { return q == p })
 }
 
 // retire removes a pipe whose connection has ended, keeping it readable while
@@ -810,9 +850,12 @@ func (ps *pipeSet) remove(p *pipe) {
 func (ps *pipeSet) retire(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	ps.settled(p)
 	if !ps.removeLocked(p) || ps.dropInbound || len(p.inCh) == 0 {
 		return
 	}
+	ps.seq++
+	p.left = ps.seq
 	ps.departed = append(ps.departed, p)
 	ps.nDeparted.Store(int32(len(ps.departed)))
 	// Wake a Recv that looked at departed before p was added to it.
@@ -841,6 +884,13 @@ func (ps *pipeSet) park(p *pipe) {
 func (ps *pipeSet) changed() {
 	close(ps.added)
 	ps.added = make(chan struct{})
+}
+
+// wake is changed for callers that do not hold ps.mu.
+func (ps *pipeSet) wake() {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.changed()
 }
 
 // unpark drops the parked entry of ep, releasing the senders waiting on it.
@@ -896,23 +946,73 @@ func (ps *pipeSet) recvDeparted() (Message, *pipe) {
 	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	defer func() { ps.nDeparted.Store(int32(len(ps.departed))) }()
 	for len(ps.departed) > 0 {
 		p := ps.departed[0]
-		var msg Message
-		var ok bool
-		select {
-		case msg, ok = <-p.inCh:
-		default:
-		}
-		if !ok || len(p.inCh) == 0 {
+		if len(p.inCh) == 0 { // Recv has emptied it directly
 			ps.departed = ps.departed[1:]
-			ps.nDeparted.Store(int32(len(ps.departed)))
+			continue
 		}
-		if ok {
-			return msg, p
+		if !ps.departedTurn {
+			if msg, q := ps.recvOlder(p.left); q != nil {
+				ps.departedTurn = true
+				return msg, q
+			}
+		}
+		select {
+		case msg, ok := <-p.inCh:
+			// A concurrent Recv may have emptied the queue, which is closed.
+			if !ok || len(p.inCh) == 0 {
+				ps.departed = ps.departed[1:]
+			}
+			if ok {
+				ps.departedTurn = false
+				return msg, p
+			}
+		default:
+			return nil, nil // taken by a concurrent Recv
 		}
 	}
 	return nil, nil
+}
+
+// recvOlder takes a queued message from a live pipe that joined before the
+// given moment, so that a successor never overtakes what its predecessor sent.
+// ps.mu must be held.
+func (ps *pipeSet) recvOlder(than uint64) (Message, *pipe) {
+	for i := range ps.pipes {
+		at := (ps.liveTurn + i) % len(ps.pipes)
+		p := ps.pipes[at]
+		if p.joined >= than {
+			continue
+		}
+		select {
+		case msg, ok := <-p.inCh:
+			if ok {
+				ps.liveTurn = at + 1
+				return msg, p
+			}
+		default:
+		}
+	}
+	return nil, nil
+}
+
+// claim returns the pipes whose end a closing socket reports itself.
+func (ps *pipeSet) claim() []*pipe {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	claimed := slices.Concat(ps.pipes, ps.leaving)
+	for _, p := range claimed {
+		p.claimed = true
+	}
+	return claimed
+}
+
+func (ps *pipeSet) isClaimed(p *pipe) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return p.claimed
 }
 
 // removeLocked takes p out of the live pipes and reports whether it was there.
@@ -981,7 +1081,7 @@ func (ps *pipeSet) pick(pipes []*pipe) *pipe {
 func (ps *pipeSet) holder(id []byte, ep *endpoint) *pipe {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	if q := ps.byID[string(id)]; q != nil && !q.isBroken() && (ep == nil || q.ep != ep) {
+	if q := ps.byID[string(id)]; q != nil && (!q.isBroken() || q.moving()) && (ep == nil || q.ep != ep) {
 		return q
 	}
 	for _, q := range ps.parked {
@@ -995,18 +1095,32 @@ func (ps *pipeSet) holder(id []byte, ep *endpoint) *pipe {
 // byIdentity returns the pipe with the given identity; nil if there is none to
 // send to.
 func (ps *pipeSet) byIdentity(id []byte) *pipe {
+	p, _ := ps.route(id)
+	return p
+}
+
+// route is byIdentity that also reports that the route is on its way from a
+// lost connection to the queue kept for it: the set changes when it is there.
+func (ps *pipeSet) route(id []byte) (_ *pipe, moving bool) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	if p := ps.byID[string(id)]; p != nil && !p.isBroken() {
-		return p
+	if p := ps.byID[string(id)]; p != nil {
+		if !p.isBroken() {
+			return p, false
+		}
+		moving = p.moving()
 	}
 	for _, p := range ps.parked {
 		if string(p.identity) == string(id) {
-			return p
+			return p, false
 		}
 	}
-	return nil
+	return nil, moving
 }
+
+// moving reports that a broken pipe's queue has yet to be parked. pipeSet.mu
+// must be held.
+func (p *pipe) moving() bool { return p.retain && !p.handedOver && p.isBroken() }
 
 // all returns a snapshot of all current pipes.
 func (ps *pipeSet) all() []*pipe {

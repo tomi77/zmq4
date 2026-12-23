@@ -142,7 +142,8 @@ func Listen(_ context.Context, name string) (net.Listener, error) {
 	registry.mu.Unlock()
 
 	// Enqueue accept-sides off-lock (qmu acquired here; never co-held
-	// with registry.mu per §7.8). FIFO order preserved.
+	// with registry.mu per §7.8). FIFO order preserved. Nobody has lis yet,
+	// so it cannot be closed.
 	for _, a := range accepts {
 		lis.enqueue(a)
 	}
@@ -159,7 +160,9 @@ func (l *inprocListener) Close() error {
 	}
 	registry.mu.Unlock()
 	l.closeOnce.Do(func() {
+		l.qmu.Lock()
 		close(l.closed)
+		l.qmu.Unlock()
 		select {
 		case l.notify <- struct{}{}:
 		default:
@@ -203,18 +206,27 @@ func (l *inprocListener) Accept() (net.Conn, error) {
 // Dial opens a connection to name. If name is already bound, returns
 // immediately with a fresh net.Pipe pair (the accept side is enqueued on
 // the listener). If unbound, blocks until either a Listen on the same
-// name pairs the dial, or ctx is cancelled.
+// name pairs the dial, or ctx is cancelled. A listener that is closed
+// meanwhile counts as unbound.
 func Dial(ctx context.Context, name string) (net.Conn, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: empty inproc name", sentinels.ErrEndpointMalformed)
 	}
 
 	registry.mu.Lock()
-	if lis, ok := registry.bound[name]; ok {
-		serverConn, clientConn := newPair()
+	for {
+		lis, ok := registry.bound[name]
+		if !ok {
+			break
+		}
 		registry.mu.Unlock()
-		lis.enqueue(serverConn)
-		return clientConn, nil
+		serverConn, clientConn := newPair()
+		if lis.enqueue(serverConn) {
+			return clientConn, nil
+		}
+		// Closed since the lookup. Close unregisters first, so lis is not
+		// found again.
+		registry.mu.Lock()
 	}
 
 	pd := &pendingDial{ready: make(chan acceptResult, 1)}

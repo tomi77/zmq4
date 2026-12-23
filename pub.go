@@ -1,7 +1,6 @@
 package zmq4
 
 import (
-	"bytes"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -17,11 +16,19 @@ type pubPipe struct {
 	conn  *conn.Conn
 	outCh chan Message
 
-	mu      sync.Mutex               // serialises addSub / removeSub writes only
-	subsPtr atomic.Pointer[[][]byte] // copy-on-write; matches() reads are lock-free
+	*topicFilter // what the peer subscribed to on this connection
+
+	// inherited is what it had subscribed to on the connection before, which
+	// counts until this one ends; nil if there was none. heard says that this
+	// connection has subscribed to anything, and only subReader uses it.
+	inherited *topicFilter
+	heard     bool
+	// handOver leaves a filter for the next connection.
+	handOver func(*topicFilter)
 
 	wg         sync.WaitGroup
-	done       chan struct{} // closed by subReader; stops writer
+	lost       chan struct{} // closed by subReader first; stops writer
+	done       chan struct{} // closed by subReader last
 	writerDone chan struct{}
 	subNotify  chan<- Message  // non-nil for XPUB: subscription frames go here
 	subReady   chan<- struct{} // signalled after a send to subNotify
@@ -35,33 +42,68 @@ type pubPipe struct {
 	// On an outgoing connection that is kept alive: the endpoint, and whether
 	// outCh and the filter outlive the connection. down marks a pipe that stays
 	// in the set only to go on queueing for the next one.
-	ep      *endpoint
-	retain  bool
+	ep     *endpoint
+	retain bool
+	// lossReported says that the loss was reported, claimed that close() reports
+	// the end instead; both guarded by socketBase.pipes.mu.
+	lossReported, claimed bool
+
 	down    atomic.Bool
 	closeCh <-chan struct{}
 }
 
+// matches, addSub and removeSub take both filters into account.
+func (pp *pubPipe) matches(topic []byte) bool {
+	return pp.topicFilter.matches(topic) || pp.inherited != nil && pp.inherited.matches(topic)
+}
+
+func (pp *pubPipe) addSub(prefix []byte) {
+	pp.heard = true
+	pp.topicFilter.addSub(prefix)
+}
+
+func (pp *pubPipe) removeSub(prefix []byte) {
+	pp.topicFilter.removeSub(prefix)
+	if pp.inherited != nil {
+		pp.inherited.removeSub(prefix)
+	}
+}
+
 func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
-	pp := &pubPipe{
-		conn:      c,
-		outCh:     make(chan Message, sndHWM),
-		subNotify: subNotify,
-		done:      make(chan struct{}),
+	return &pubPipe{
+		conn:        c,
+		outCh:       make(chan Message, sndHWM),
+		topicFilter: newTopicFilter(),
+		subNotify:   subNotify,
+		lost:        make(chan struct{}),
+		done:        make(chan struct{}),
 
 		writerDone: make(chan struct{}),
 	}
-	pp.subsPtr.Store(&[][]byte{})
-	return pp
 }
 
 func (pp *pubPipe) subReader(ps *pubPipeSet) {
 	defer pp.wg.Done()
 	defer func() {
+		addr := pp.conn.RemoteAddr().String()
+		// The writer goes first: what is sent once the loss is known, which the
+		// calls below make it, is for the next connection.
+		close(pp.lost)
+		pp.conn.Close()
+		<-pp.writerDone
 		if pp.onDisconnect != nil {
-			pp.onDisconnect(pp.conn.RemoteAddr().String())
+			pp.onDisconnect(addr)
 		}
 		pp.cancelAll()
 		if pp.retain {
+			// A peer that has subscribed has said what it wants. One that has
+			// not leaves what there was before.
+			if pp.heard {
+				if pp.inherited != nil {
+					pp.inherited.clear()
+				}
+				pp.handOver(pp.topicFilter)
+			}
 			select {
 			case <-pp.closeCh:
 			default:
@@ -69,12 +111,10 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 				// next connection.
 				pp.down.Store(true)
 				close(pp.done)
-				pp.conn.Close()
 				return
 			}
 		}
 		ps.remove(pp)
-		pp.conn.Close()
 		close(pp.done)
 	}()
 	for {
@@ -86,13 +126,12 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 		if !ok {
 			continue
 		}
-		prefix := append([]byte(nil), topic...)
 		if op == opSubscribe {
-			pp.addSub(prefix)
+			pp.addSub(topic)
 		} else {
-			pp.removeSub(prefix)
+			pp.removeSub(topic)
 		}
-		pp.report(op, string(prefix))
+		pp.report(op, string(topic))
 	}
 }
 
@@ -169,6 +208,12 @@ func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 	defer pp.wg.Done()
 	defer close(pp.writerDone)
 	for {
+		// A select alone could still take a message.
+		select {
+		case <-pp.lost:
+			return
+		default:
+		}
 		select {
 		case msg := <-pp.outCh:
 			if err := sendFrames(pp.conn, nil, msg); err != nil && pp.retain {
@@ -176,7 +221,7 @@ func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 				pp.conn.Close()
 				return
 			}
-		case <-pp.done:
+		case <-pp.lost:
 			return
 		case <-closeCh:
 			pp.flush(abort)
@@ -191,7 +236,7 @@ func (pp *pubPipe) flush(abort <-chan struct{}) {
 		select {
 		case <-abort:
 			return
-		case <-pp.done:
+		case <-pp.lost:
 			return
 		default:
 		}
@@ -201,47 +246,6 @@ func (pp *pubPipe) flush(abort <-chan struct{}) {
 				return
 			}
 		default:
-			return
-		}
-	}
-}
-
-func (pp *pubPipe) matches(topic []byte) bool {
-	for _, sub := range *pp.subsPtr.Load() {
-		if len(sub) == 0 || bytes.HasPrefix(topic, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func (pp *pubPipe) addSub(prefix []byte) {
-	pp.mu.Lock()
-	defer pp.mu.Unlock()
-	old := *pp.subsPtr.Load()
-	key := string(prefix)
-	for _, s := range old {
-		if string(s) == key {
-			return
-		}
-	}
-	next := make([][]byte, len(old)+1)
-	copy(next, old)
-	next[len(old)] = prefix
-	pp.subsPtr.Store(&next)
-}
-
-func (pp *pubPipe) removeSub(prefix []byte) {
-	pp.mu.Lock()
-	defer pp.mu.Unlock()
-	old := *pp.subsPtr.Load()
-	key := string(prefix)
-	for i, s := range old {
-		if string(s) == key {
-			next := make([][]byte, len(old)-1)
-			copy(next, old[:i])
-			copy(next[i:], old[i+1:])
-			pp.subsPtr.Store(&next)
 			return
 		}
 	}
@@ -278,7 +282,7 @@ func (ps *pubPipeSet) add(pp *pubPipe) {
 func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSet, subNotify chan<- Message) (link, error) {
 	declineInproc(c)
 	pp := newPubPipe(c, subNotify, sb.cfg.sndHWM)
-	pp.onDisconnect = sb.publisherPeerLeft
+	pp.onDisconnect = func(addr string) { sb.publisherPeerLeft(pp, addr) }
 	pp.closeCh = sb.closeCh
 	pp.subReady = sb.inboxReady
 	if ep != nil {
@@ -287,17 +291,28 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 		sb.pipes.mu.Lock()
 		switch {
 		case !pp.retain:
-			ep.pubOut = nil
+			ep.pubOut, ep.pubFilter = nil, nil
 		case ep.pubOut != nil:
-			pp.outCh = ep.pubOut
+			// Until the peer has repeated its subscriptions, its messages would
+			// be lost without the ones it had.
+			pp.outCh, pp.inherited = ep.pubOut, ep.pubFilter
 		default:
-			ep.pubOut = pp.outCh
+			ep.pubOut, ep.pubFilter = pp.outCh, pp.topicFilter
+		}
+		pp.handOver = func(f *topicFilter) {
+			sb.pipes.mu.Lock()
+			defer sb.pipes.mu.Unlock()
+			ep.pubFilter = f
 		}
 		sb.pipes.mu.Unlock()
 	}
 	pp.wg.Add(2)
 	ps.add(pp)
-	go pp.subReader(ps)
+	sb.pipes.readers.Add(1)
+	go func() {
+		defer sb.pipes.readers.Done()
+		pp.subReader(ps)
+	}()
 	go pp.writer(sb.closeCh, sb.abortCh)
 	return link{ended: pp.done, writerDone: pp.writerDone}, nil
 }
@@ -344,11 +359,14 @@ func NewPUB(opts ...Option) *PUB {
 	return s
 }
 
-// publisherPeerLeft reports a subscriber that left while the socket is open.
-func (sb *socketBase) publisherPeerLeft(addr string) {
-	select {
-	case <-sb.closeCh:
-	default:
+// publisherPeerLeft reports a subscriber that left, unless a closing socket
+// reports it as EventClosed.
+func (sb *socketBase) publisherPeerLeft(pp *pubPipe, addr string) {
+	sb.pipes.mu.Lock()
+	claimed := pp.claimed
+	pp.lossReported = !claimed
+	sb.pipes.mu.Unlock()
+	if !claimed {
 		sb.emitDisconnected(addr)
 	}
 }
@@ -359,7 +377,11 @@ func (sb *socketBase) closePublisherPipes(ps *pubPipeSet) {
 		sb.awaitWriter(pp.writerDone)
 	}
 	for _, pp := range pipes {
-		if !pp.down.Load() {
+		sb.pipes.mu.Lock()
+		pp.claimed = !pp.lossReported
+		claimed := pp.claimed
+		sb.pipes.mu.Unlock()
+		if claimed {
 			sb.emit(SocketEvent{Type: EventClosed, Endpoint: pp.conn.RemoteAddr().String()})
 		}
 		pp.conn.Close()

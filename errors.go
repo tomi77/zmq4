@@ -18,7 +18,8 @@ var (
 	ErrIncompatiblePeer = errors.New("zmq4: incompatible peer socket type")
 
 	// ErrSecurityMismatch is returned when a security option is not valid for
-	// the socket's role (e.g. a client-side option on a Bind socket).
+	// the socket's role: by Bind with a client-side option, and by Connect with
+	// a server-side one.
 	ErrSecurityMismatch = errors.New("zmq4: security option not valid for this role")
 
 	// ErrDuplicateIdentity is returned by ROUTER.Connect when the peer reached
@@ -34,8 +35,8 @@ var (
 	// (a topic prefix is required).
 	ErrNoTopic = errors.New("zmq4: PUB/XPUB Send requires at least one frame (topic)")
 
-	// ErrPairAlreadyConnected is returned when a second peer tries to connect
-	// to a PAIR socket that already has an active peer.
+	// ErrPairAlreadyConnected is returned by Connect on a PAIR socket that
+	// already has a peer. The other end of a refused connection is not told.
 	ErrPairAlreadyConnected = errors.New("zmq4: PAIR socket already has a peer")
 
 	// ErrNotSocket is returned by Poller methods when the value passed is not

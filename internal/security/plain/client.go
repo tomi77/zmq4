@@ -126,7 +126,7 @@ func (c *ClientState) failPeerError(cmd wire.Command) error {
 	if perr != nil {
 		return fmt.Errorf("%w: malformed ERROR: %v", ErrPeerError, perr)
 	}
-	return fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
+	return fmt.Errorf("%w: %q", ErrPeerError, ec.Reason)
 }
 
 // PeerMetadata returns the metadata the server advertised in its READY

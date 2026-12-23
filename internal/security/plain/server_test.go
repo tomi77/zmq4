@@ -68,8 +68,8 @@ func TestServerReceiveHelloRejectEmitsErrorAndFails(t *testing.T) {
 	if perr != nil {
 		t.Fatalf("ParseError(out): %v", perr)
 	}
-	if ec.Reason != "denied" {
-		t.Fatalf("reason = %q, want \"denied\"", ec.Reason)
+	if ec.Reason != "400" {
+		t.Fatalf("reason = %q, want \"400\"", ec.Reason)
 	}
 	if !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("err %q does not include reason", err)
@@ -82,13 +82,9 @@ func TestServerAuthRejectReasonSanitized(t *testing.T) {
 	s := NewServer(rejecter, nil)
 	hello, _ := encodeHello(helloBody{})
 
-	out, _, _ := s.Receive(hello)
-	ec, _ := wire.ParseError(*out)
-	if strings.ContainsAny(ec.Reason, "\n\x00") {
-		t.Fatalf("reason %q has non-VCHAR bytes", ec.Reason)
-	}
-	if len(ec.Reason) != len(dirty) {
-		t.Fatalf("len(reason) = %d, want %d", len(ec.Reason), len(dirty))
+	_, _, err := s.Receive(hello)
+	if want := ErrAuthRejected.Error() + ": bad?creds??user=alice"; err == nil || err.Error() != want {
+		t.Fatalf("err = %q, want %q", err, want)
 	}
 }
 
@@ -98,10 +94,9 @@ func TestServerAuthRejectReasonTruncated(t *testing.T) {
 	s := NewServer(rejecter, nil)
 	hello, _ := encodeHello(helloBody{})
 
-	out, _, _ := s.Receive(hello)
-	ec, _ := wire.ParseError(*out)
-	if len(ec.Reason) != 255 {
-		t.Fatalf("len(reason) = %d, want 255", len(ec.Reason))
+	_, _, err := s.Receive(hello)
+	if want := ErrAuthRejected.Error() + ": " + long[:255]; err == nil || err.Error() != want {
+		t.Fatalf("err = %q, want %q", err, want)
 	}
 }
 

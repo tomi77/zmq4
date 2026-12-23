@@ -477,7 +477,9 @@ listener restart" does not poison in-flight Dials).
 `Listen-drain` and post-bind `Dial` both enqueue conns by:
 
 ```
-1. Lock listener.qmu.
+1. Lock listener.qmu. If the listener is closed, unlock and refuse: Accept may
+   have returned for the last time. Dial then looks the name up again, and
+   waits like any Dial to an unbound name.
 2. Append conn to queue.
 3. Try non-blocking send on listener.notify (cap-1 buffered: drop if already
    pending).
@@ -499,7 +501,7 @@ Open Question §9.
    may have already replaced it; in that case Close leaves the new entry
    untouched.)
 3. Release `registry.mu`.
-4. `once.Do(close(this.closed))` — closes the channel exactly once; ignore
+4. `once.Do(close(this.closed))`, under `this.qmu` — closes the channel exactly once; ignore
    subsequent Close calls (matches `net.Listener` convention).
 5. Non-blocking signal `this.notify` so any goroutine in `Accept` step 5 wakes
    up and observes step 4 via `<-this.closed`.

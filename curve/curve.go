@@ -23,7 +23,9 @@ import (
 type (
 	// PublicKey is a Curve25519 public key.
 	PublicKey = curve.PublicKey
-	// SecretKey is a Curve25519 secret key. Call Zero when done with it.
+	// SecretKey is a Curve25519 secret key. Call Zero when done with it. fmt
+	// prints it as [REDACTED], but not from an unexported field of a struct:
+	// keep a *SecretKey there.
 	SecretKey = curve.SecretKey
 	// ClientOptions configures the connecting side.
 	ClientOptions = curve.ClientOptions

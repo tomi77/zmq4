@@ -57,7 +57,7 @@ follows the same rule. Data already handed to the kernel can be lost.
 | `SUB`, `XSUB` | the queue is discarded and subscriptions are replayed. Subscriptions sent with `XSUB.Send` are recorded for this |
 | `ROUTER` | a peer without an identity keeps the generated one. If it returns with a different explicit identity, the queue is discarded |
 | `PUSH`, `DEALER`, `PAIR` | the queue is kept |
-| `PUB`, `XPUB` | the queue is kept, and the old filter keeps queueing during the outage. The new connection starts with an empty filter |
+| `PUB`, `XPUB` | the queue is kept, and the old filter keeps queueing during the outage. The new connection filters by it in addition to the peer's own subscriptions, which alone are handed on to the one after, if there are any (amended 2026-12-23; it used to start empty, which lost messages until the peer had subscribed again). `XPUB` reports the subscriptions of each connection anew |
 
 `SUB` also filters what it receives, as `libzmq` does: a publisher's retained
 queue may hold messages for topics the restarted subscriber no longer wants.
