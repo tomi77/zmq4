@@ -1,6 +1,9 @@
 package zap
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // reqBufSize caps concurrent in-flight ZAP requests. One per handshake goroutine;
 // the buffer absorbs bursts during simultaneous incoming connections.
@@ -8,6 +11,7 @@ const reqBufSize = 16
 
 // zapEnvelope carries a request and its reply channel through the Router loop.
 type zapEnvelope struct {
+	ctx     context.Context // the caller has given up once it is done
 	req     Request
 	replyCh chan zapResult
 }
@@ -53,6 +57,9 @@ func (r *Router) loop() {
 	for {
 		select {
 		case env := <-r.reqCh:
+			if env.ctx.Err() != nil {
+				continue // nobody waits for the answer
+			}
 			reply, err := r.handler.Authenticate(env.req)
 			env.replyCh <- zapResult{reply: reply, err: err}
 		case <-r.closeCh:
@@ -68,5 +75,7 @@ func (r *Router) dispatch(env zapEnvelope) error {
 		return nil
 	case <-r.closeCh:
 		return ErrRouterClosed
+	case <-env.ctx.Done():
+		return env.ctx.Err()
 	}
 }

@@ -946,3 +946,7 @@ CI cadence: nightly + on demand. Not gating every push.
 **Amendment (2026-12-23).** `REQ.Recv` removes one empty delimiter frame; empty
 frames after it belong to the reply. Operations on a closed socket return
 `ErrClosed` before any other check.
+
+**Amendment (2026-12-23, unasked input).** A `REQ` pipe whose receive queue is
+full drops what arrives instead of holding up its reader, which would never
+learn that the peer has left. Only the first message can be a reply.

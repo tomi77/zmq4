@@ -4,6 +4,7 @@ import "context"
 
 // PUSH is a pipeline push socket. It pairs only with PULL peers.
 // Send distributes messages round-robin; blocks until a peer is ready.
+// Whatever a peer sends is discarded.
 type PUSH struct {
 	base socketBase
 }
@@ -11,6 +12,8 @@ type PUSH struct {
 func NewPUSH(opts ...Option) *PUSH {
 	s := &PUSH{base: newSocketBase(newSocketConfig(opts))}
 	s.base.pipes.dropInbound = true
+	// PUSH receives nothing: whatever a peer sends is discarded.
+	s.base.inbound = func(p *pipe) { p.accept = func([]byte) bool { return false } }
 	s.base.retain = true
 	return s
 }

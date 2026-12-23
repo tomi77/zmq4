@@ -324,3 +324,8 @@ handler), in NULL, PLAIN and CURVE. A `libzmq` client reports it as an
 authentication failure with NULL and CURVE, but not with PLAIN: there its own
 server misencodes the command name (`5e 52 52 4f 52` for `05 45 52 52 4f 52`)
 and its client does not recognise a correct one. The `User-Id` of an accepting reply is kept for the monitor event.
+
+**Amendment (2026-12-23, abandoned requests).** For every mechanism,
+`zap.Client.AuthenticateContext` gives up when its context is done, and the
+router does not hand such a request to the handler. The server binds it to the
+handshake timeout. A client that leaves earlier is not noticed until then.

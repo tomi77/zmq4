@@ -222,6 +222,10 @@ func receive(ctx context.Context, mech security.Mechanism, cmd wire.Command) (*w
 	}()
 	select {
 	case r := <-ch:
+		// A mechanism that heeds ctx fails at the moment ctx is done.
+		if r.err != nil && ctx.Err() != nil {
+			return nil, false, errAbandoned
+		}
 		return r.out, r.done, r.err
 	case <-ctx.Done():
 		return nil, false, errAbandoned

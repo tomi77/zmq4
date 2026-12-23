@@ -20,12 +20,16 @@ type REQ struct {
 	activePipe *pipe // pipe used by the last Send
 }
 
-// NewREQ creates a new REQ socket with the given options.
+// NewREQ creates a new REQ socket with the given options. Messages that find
+// the receive queue of a peer full are dropped: only one of them could be the
+// reply.
 func NewREQ(opts ...Option) *REQ {
 	s := &REQ{base: newSocketBase(newSocketConfig(opts))}
 	s.base.pipes.dropInbound = true // Recv reads the active pipe directly
 	s.base.cfg.sndOverflow = Block  // a dropped request would never be answered
 	s.base.replyPipe = s.awaited
+	// Only the first message can be a reply; more than the queue holds is junk.
+	s.base.inbound = func(p *pipe) { p.dropWhenFull = true }
 	s.base.inboxReady = make(chan struct{}, 1)
 	return s
 }

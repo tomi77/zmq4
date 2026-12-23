@@ -228,7 +228,10 @@ rep := zmq4.NewREP(
 
 Always check `r.Mechanism`. The credentials are empty for `NULL`, the username
 and password for `PLAIN`, and the client public key for `CURVE`. Requests are
-handled one at a time, so a slow handler delays every handshake.
+handled one at a time, so a slow handler delays every handshake. A request
+whose handshake has timed out is not handed to it, but the server does not
+notice a client leaving before then: a burst of connections can delay the others
+for up to the handshake timeout, and a lasting flood keeps them out.
 
 `Reply.Metadata` replaces what the peer announced under the same name, so a
 handler can set `Identity` to choose the routing id that `ROUTER` uses.

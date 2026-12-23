@@ -144,7 +144,7 @@ func phase1(items []pollEntry) []Event {
 				got |= POLLIN
 			}
 		} else if item.events&POLLIN != 0 {
-			if item.base.pipes.nDeparted.Load() > 0 || len(item.base.inbox) > 0 {
+			if item.base.pipes.departedReadable() || len(item.base.inbox) > 0 {
 				got |= POLLIN
 			}
 			for _, pp := range pipes {
