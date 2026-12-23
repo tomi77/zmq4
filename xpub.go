@@ -6,8 +6,6 @@ import (
 	"github.com/tomi77/zmq4/internal/conn"
 )
 
-const xpubSubChCap = 64
-
 // XPUB is an extended publish socket. It behaves like PUB for sending and
 // exposes subscription/unsubscription frames to the application via Recv.
 type XPUB struct {
@@ -18,10 +16,11 @@ type XPUB struct {
 
 // NewXPUB creates a new XPUB socket.
 func NewXPUB(opts ...Option) *XPUB {
+	cfg := newSocketConfig(append([]Option{withSndOverflow(Drop)}, opts...))
 	s := &XPUB{
-		base:     newSocketBase(newSocketConfig(append([]Option{withSndOverflow(Drop)}, opts...))),
+		base:     newSocketBase(cfg),
 		pubPipes: newPubPipeSet(),
-		subCh:    make(chan Message, xpubSubChCap),
+		subCh:    make(chan Message, cfg.rcvHWM),
 	}
 	s.base.retain = true
 	s.base.neverBlocks = true
@@ -72,6 +71,15 @@ func (s *XPUB) Send(ctx context.Context, msg Message) error {
 // Recv blocks until a subscription or unsubscription frame arrives from a peer.
 // msg[0][0] == 0x01 → subscribe; msg[0][0] == 0x00 → unsubscribe.
 // msg[0][1:] is the topic prefix.
+//
+// Each peer is reported once per topic, and its topics are cancelled when it
+// disconnects, so a proxy that passes every frame to an XSUB stays subscribed
+// for as long as any peer wants the topic.
+//
+// Up to RcvHWM frames (see [WithRcvHWM]) are kept for Recv; further ones are
+// lost, and then the above no longer holds: a proxy may miss a topic, or stay
+// subscribed to one. Raise the limit if many subscriptions can arrive faster
+// than they are read.
 func (s *XPUB) Recv(ctx context.Context) (Message, error) {
 	select {
 	case msg := <-s.subCh:

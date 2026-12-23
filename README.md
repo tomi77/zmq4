@@ -111,8 +111,10 @@ or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
 `libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.
 
 A full receive queue stops reading from that peer, which pushes back on the
-sender. The exception is `XPUB`: it keeps up to 64 subscription notifications
-for `Recv` and drops further ones until there is room.
+sender. The exception is `XPUB`: it keeps up to `RcvHWM` subscription
+notifications for `Recv` and drops further ones until there is room, so raise the
+limit if many subscriptions can arrive faster than you read them. A peer is
+reported once per topic, and its topics are cancelled when it disconnects.
 
 ## Monitoring
 

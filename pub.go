@@ -25,6 +25,9 @@ type pubPipe struct {
 	writerDone chan struct{}
 	subNotify  chan<- Message  // non-nil for XPUB: subscription frames go here
 	subReady   chan<- struct{} // signalled after a send to subNotify
+	// reported holds the topics XPUB.Recv has been told of and not yet told
+	// are cancelled. Only subReader uses it.
+	reported map[string]bool
 
 	// onDisconnect is called when the connection ends.
 	onDisconnect func(addr string)
@@ -57,6 +60,7 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 		if pp.onDisconnect != nil {
 			pp.onDisconnect(pp.conn.RemoteAddr().String())
 		}
+		pp.cancelAll()
 		if pp.retain {
 			select {
 			case <-pp.closeCh:
@@ -88,17 +92,47 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 		} else {
 			pp.removeSub(prefix)
 		}
-		if pp.subNotify != nil {
-			// XPUB reports both wire forms as a message frame.
-			select {
-			case pp.subNotify <- Message{subFrame(op, prefix).Body}:
-				select {
-				case pp.subReady <- struct{}{}:
-				default:
-				}
-			default:
-			}
+		pp.report(op, string(prefix))
+	}
+}
+
+// report queues a subscription change for XPUB.Recv, in the message form
+// whatever the wire form was, and drops it if the queue is full. Only a change
+// to what Recv was told is queued, so there is no cancel without a subscribe.
+// Only subReader may call it.
+func (pp *pubPipe) report(op byte, topic string) {
+	if pp.subNotify == nil || pp.reported[topic] == (op == opSubscribe) {
+		return
+	}
+	select {
+	case pp.subNotify <- Message{subFrame(op, []byte(topic)).Body}:
+	default:
+		return
+	}
+	if op != opSubscribe {
+		delete(pp.reported, topic)
+	} else {
+		if pp.reported == nil {
+			pp.reported = make(map[string]bool)
 		}
+		pp.reported[topic] = true
+	}
+	select {
+	case pp.subReady <- struct{}{}:
+	default:
+	}
+}
+
+// cancelAll reports the subscriptions of a lost peer as cancelled, unless it is
+// the socket that is closing. Only subReader may call it.
+func (pp *pubPipe) cancelAll() {
+	select {
+	case <-pp.closeCh:
+		return
+	default:
+	}
+	for topic := range pp.reported {
+		pp.report(opCancel, topic)
 	}
 }
 

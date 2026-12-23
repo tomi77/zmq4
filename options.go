@@ -271,9 +271,11 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 //
 // Connect itself still fails if the first attempt does. While there is no
 // connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
-// for the next one, up to the send high-water mark; they queue for it only when
-// no other peer is connected. REQ, REP, SUB and XSUB discard theirs, and SUB
-// and XSUB subscribe again. Data already written can be lost.
+// for the next one, up to the send high-water mark. PUSH, DEALER and PAIR queue
+// for it only when no other peer is connected; ROUTER, PUB and XPUB queue for
+// the peer a message is meant for, whoever else is connected. REQ, REP, SUB and
+// XSUB discard theirs, and SUB and XSUB subscribe again. Data already written
+// can be lost.
 //
 // A connection counts as lost once what it delivered has been taken in, so an
 // application that does not read a full queue delays the reconnect.
