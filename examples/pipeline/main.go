@@ -14,24 +14,26 @@ import (
 
 func main() {
 	ctx := context.Background()
-	ep := freePort()
 
 	push := zmq4.NewPUSH(zmq4.WithNULL())
-	if err := push.Bind(ctx, ep); err != nil {
-		panic(err)
-	}
 	defer push.Close()
 
+	// The workers listen and the ventilator connects to each, so that all of
+	// them are peers before the first task is handed out.
 	const workers = 3
 	var wg sync.WaitGroup
 	for i := range workers {
+		ep := freePort()
+		pull := zmq4.NewPULL(zmq4.WithNULL())
+		if err := pull.Bind(ctx, ep); err != nil {
+			panic(err)
+		}
+		if err := push.Connect(ctx, ep); err != nil {
+			panic(err)
+		}
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			pull := zmq4.NewPULL(zmq4.WithNULL())
-			if err := pull.Connect(ctx, ep); err != nil {
-				return
-			}
 			defer pull.Close()
 			msg, err := pull.Recv(ctx)
 			if err != nil {
