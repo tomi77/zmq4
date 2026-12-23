@@ -39,6 +39,33 @@ type Conn struct {
 
 	live *liveness     // nil on inproc connections
 	stop chan struct{} // stops sendPings; nil if we send none
+
+	heard     chan struct{} // closed at the first frame the peer sends
+	heardOnce sync.Once
+	probeTTL  uint16 // of the PING that Probe sends
+}
+
+// Probe sends a PING and returns a channel that is closed once the peer has
+// sent anything but ERROR. A peer only does that after taking the connection,
+// so this tells whether one that was turned away after the handshake would
+// lose what is written to it. The channel is closed by ReadFrame.
+func (c *Conn) Probe() (<-chan struct{}, error) {
+	body, err := pingBody(c.probeTTL)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.WriteFrame(wire.Frame{Kind: wire.FrameCommand, Body: body}); err != nil {
+		return nil, err
+	}
+	return c.heard, nil
+}
+
+func (c *Conn) hear() {
+	c.heardOnce.Do(func() {
+		if c.heard != nil {
+			close(c.heard)
+		}
+	})
 }
 
 // UserID returns the User-Id of the ZAP reply that accepted the peer.
@@ -80,12 +107,16 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 				return wire.Frame{}, err
 			}
 			if f.Kind == wire.FrameMessage {
+				c.hear()
 				return f, nil
 			}
 		}
 		cmd, perr := wire.ParseCommand(f.Body)
 		if perr != nil {
 			return wire.Frame{}, fmt.Errorf("conn: bad post-handshake command: %w", perr)
+		}
+		if cmd.Name != wire.ErrorCommandName {
+			c.hear()
 		}
 		switch cmd.Name {
 		case wire.ErrorCommandName:
@@ -227,11 +258,12 @@ func (c *Conn) RemoteAddr() net.Addr { return c.raw.RemoteAddr() }
 // Stable for the lifetime of the *Conn including post-Close.
 func (c *Conn) LocalAddr() net.Addr { return c.raw.LocalAddr() }
 
+// Transport returns the connection the handshake ran on.
+func (c *Conn) Transport() net.Conn { return c.raw }
+
 // InprocPairID returns the inproc pair ID and true when the underlying
 // transport is an inproc connection (both ends share the same pair ID).
 // Returns (0, false) for TCP, IPC, and other transports.
-// Used by socketBase.addConn to link the two pipe halves for the inproc
-// data fast-path without importing the inproc package (cycle prevention).
 func (c *Conn) InprocPairID() (uint64, bool) {
 	type pairIDer interface{ PairID() uint64 }
 	if p, ok := c.raw.(pairIDer); ok {

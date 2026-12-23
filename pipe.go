@@ -6,9 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/wire"
+
+	"github.com/tomi77/zmq4/internal/transport/inproc"
 )
 
 // pipeMsg is a message queued for delivery in pipe.outCh. prefix, when
@@ -57,9 +60,12 @@ type pipe struct {
 	// they observe peer/inprocLink before choosing the data path.
 	linkReady chan struct{}
 
-	// socketCloseCh is the owning socket's closeCh, set after newPipe. Used by
-	// linkOrStorePipe to detect that the first-arriving pipe's socket closed before
-	// the partner arrived, avoiding a zombie inprocLink.
+	// meeting is this end of an inproc connection, and gone says that the pipe
+	// stopped waiting for the other one. gone is guarded by meeting.Locked.
+	meeting inproc.End
+	gone    bool
+
+	// socketCloseCh is the owning socket's closeCh, set after newPipe.
 	socketCloseCh <-chan struct{}
 
 	// inChCloseOnce ensures inCh is closed exactly once. For non-inproc pipes
@@ -98,6 +104,11 @@ type pipe struct {
 	parked bool
 	// handedOver is set once the queue has been parked; guarded by pipeSet.mu.
 	handedOver bool
+
+	// confirm says that the writer must not start on the queue until the peer
+	// has shown that it took this connection, or confirmWithin has passed.
+	confirm       bool
+	confirmWithin time.Duration
 
 	// accept, if set, is asked about the first frame of each received message.
 	accept func([]byte) bool
@@ -150,6 +161,11 @@ func (p *pipe) closeInCh() {
 func (p *pipe) markNonInproc() {
 	close(p.linkReady)
 }
+
+// Join, Alone and Gone make a pipe an inproc.Party.
+func (p *pipe) Join(other inproc.Party) { linkInproc(p, other.(*pipe)) }
+func (p *pipe) Alone()                  { p.markNonInproc() }
+func (p *pipe) Gone() bool              { return p.gone }
 
 // linkInproc connects two pipe halves for direct inproc message passing.
 // It sets the peer and inprocLink fields on both pipes and closes their
@@ -348,6 +364,9 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		}
 	}
 	p.preamble = nil
+	if p.confirm && !p.awaitPeer(ps, closeCh) {
+		return
+	}
 	for {
 		select {
 		case pm := <-p.outCh:
@@ -380,6 +399,50 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			p.flush()
 			return
 		}
+	}
+}
+
+// awaitPeer holds the queue back until the peer is known to have taken the
+// connection. A ROUTER or PAIR peer can turn us away after the handshake, and
+// what is written to it by then is lost. It reports false if the writer has to
+// stop, leaving the queue as it is.
+func (p *pipe) awaitPeer(ps *pipeSet, closeCh <-chan struct{}) bool {
+	heard, err := p.conn.Probe()
+	if err != nil {
+		p.writeFailed(ps, err)
+		return false
+	}
+	// A peer that does not answer PING is not one that turns us away: that
+	// closes the connection at once.
+	t := time.NewTimer(p.confirmWithin)
+	defer t.Stop()
+	select {
+	case <-heard:
+	case <-t.C:
+	case <-p.done:
+		return false
+	case <-p.broken:
+		return false
+	case <-closeCh:
+		// Lingering: the queue still must not go to a peer that is about to
+		// turn us away.
+		select {
+		case <-heard:
+		case <-t.C:
+		case <-p.done:
+			return false
+		case <-p.broken:
+			return false
+		case <-p.abort:
+			return false
+		}
+	}
+	// The connection may have ended at the same time.
+	select {
+	case <-p.done:
+		return false
+	default:
+		return !p.isBroken()
 	}
 }
 
@@ -439,12 +502,21 @@ func (p *pipe) awaitLink(closeCh <-chan struct{}) bool {
 		return true
 	case <-p.abort:
 	}
-	select {
-	case <-p.linkReady:
-		return true
-	default:
+	// Give up, unless the other end has just arrived. Both goroutines of the
+	// pipe get the same answer, and no link is made after a "no".
+	if p.meeting == nil {
 		return false
 	}
+	linked := false
+	p.meeting.Locked(func() {
+		select {
+		case <-p.linkReady:
+			linked = true
+		default:
+			p.gone = true
+		}
+	})
+	return linked
 }
 
 // flush writes out what is left in outCh when the socket closes. A write stuck

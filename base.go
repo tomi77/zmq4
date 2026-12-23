@@ -11,73 +11,28 @@ import (
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/security"
 	"github.com/tomi77/zmq4/internal/transport"
+	"github.com/tomi77/zmq4/internal/transport/inproc"
 )
 
-// inprocPendingPipes holds the first party of an inproc pair while waiting
-// for the second addConn call to arrive. Key: pairID (uint64).
-// Value is either a *pipe (will participate in the fast path) or nil (the
-// arriving party uses a non-pipe type such as pubPipe, so the partner must
-// fall back to conn-based I/O). Entries live only between the two addConn
-// calls; removed by LoadAndDelete.
-var inprocPendingPipes sync.Map
-
-// linkOrStorePipe applies the inproc / non-inproc link decision to p.
-// For inproc connections it either links p with its waiting peer or stores p
-// for the partner to link later. For non-inproc connections it calls
-// markNonInproc immediately. Must be called before p.start().
+// linkOrStorePipe settles how p moves its messages: directly to the peer's
+// pipe over inproc, if the other end brings one, and over the connection
+// otherwise. Must be called before p.start().
 func linkOrStorePipe(c *conn.Conn, p *pipe) {
-	pairID, ok := c.InprocPairID()
+	end, ok := c.Transport().(inproc.End)
 	if !ok {
 		p.markNonInproc()
 		return
 	}
-	// LoadOrStore is atomic: exactly one caller stores, the other loads.
-	// This avoids the TOCTOU race between LoadAndDelete + Store.
-	actual, loaded := inprocPendingPipes.LoadOrStore(pairID, p)
-	if loaded {
-		inprocPendingPipes.Delete(pairID)
-		if peer, ok := actual.(*pipe); ok && peer != nil {
-			// Guard against zombie: if the stored peer's socket has already closed
-			// (its goroutines exited via closeCh before we arrived), linking would
-			// create an inprocWriteLoop whose deferred peer.closeInCh() never runs
-			// because writeLoop exits via closeCh instead of entering inprocWriteLoop.
-			// In that case fall back to non-inproc so both pipes fail-fast on I/O error.
-			if peer.socketCloseCh != nil {
-				select {
-				case <-peer.socketCloseCh:
-					p.markNonInproc()
-					peer.markNonInproc()
-					return
-				default:
-				}
-			}
-			linkInproc(p, peer)
-		} else {
-			// nil sentinel: partner is a non-pipe socket (e.g. pubPipe).
-			p.markNonInproc()
-		}
-	}
-	// else: stored as first of pair; goroutines wait on linkReady.
+	p.meeting = end
+	end.Arrive(p)
 }
 
-// signalInprocNoPipe is called by postHandshake hooks that produce a non-*pipe
-// connection (e.g. pubPipe). It either wakes a waiting *pipe partner in
-// non-inproc mode, or stores a nil sentinel so the arriving partner knows to
-// skip the fast path.
-func signalInprocNoPipe(c *conn.Conn) {
-	pairID, ok := c.InprocPairID()
-	if !ok {
-		return
+// declineInproc is for connections that are kept but get no *pipe. Closing a
+// connection declines by itself.
+func declineInproc(c *conn.Conn) {
+	if end, ok := c.Transport().(inproc.End); ok {
+		end.Arrive(nil)
 	}
-	actual, loaded := inprocPendingPipes.LoadOrStore(pairID, (*pipe)(nil))
-	if loaded {
-		inprocPendingPipes.Delete(pairID)
-		if peer, ok := actual.(*pipe); ok && peer != nil {
-			// Partner pipe was waiting; wake it in non-inproc mode.
-			peer.markNonInproc()
-		}
-	}
-	// else: nil sentinel stored; arriving *pipe partner will find it.
 }
 
 // compatiblePeers maps local socket type to allowed peer socket types.
@@ -277,10 +232,6 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: addr, UserID: c.UserID()})
 	if _, err := sb.addConn(c, socketType, nil); err != nil {
 		sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr, Err: err})
-		// Unblock any inproc partner that stored itself in inprocPendingPipes while
-		// waiting for this server-side linkOrStorePipe call. Without this, the
-		// client's pipe goroutines block on linkReady indefinitely.
-		signalInprocNoPipe(c)
 		c.Close()
 	}
 }
@@ -312,7 +263,6 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 	c, err := sb.dial(ctx, endpoint, socketType)
 	if sb.closed() {
 		if err == nil {
-			signalInprocNoPipe(c)
 			c.Close()
 		}
 		return ErrClosed
@@ -323,8 +273,6 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 	ep := sb.newEndpoint(endpoint, socketType)
 	l, err := sb.addConn(c, socketType, ep)
 	if err != nil {
-		// The accepting side of an inproc pair may be waiting for our pipe.
-		signalInprocNoPipe(c)
 		c.Close()
 		return err
 	}
@@ -406,6 +354,7 @@ func (sb *socketBase) attach(p *pipe, c *conn.Conn, ep *endpoint) {
 	}
 	p.ep = ep
 	p.retain = sb.retains(c)
+	p.confirmWithin = sb.cfg.handshakeTimeout
 }
 
 // retains reports whether the send queue towards c's peer should outlive the

@@ -279,7 +279,7 @@ func TestPAIRReconnect(t *testing.T) {
 	//     still cleaning up (the server's pipe is evicted by readLoop asynchronously
 	//     OR by exclusivePeer when it detects inChClosed==true).
 	// (2) Even when Connect returns nil (client-side addConn succeeded), the
-	//     server may have rejected the connection and called signalInprocNoPipe;
+	//     server may have rejected the connection and closed the connection;
 	//     in that case the client goroutines unblock as non-inproc but the
 	//     connection immediately fails, and the sent message is lost.
 	for {

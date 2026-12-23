@@ -185,6 +185,11 @@ func (sb *socketBase) redial(ep *endpoint) (link, error) {
 // takeOver hands p what the endpoint kept from its previous connection, and
 // records what to keep from this one. The pipeSet's lock must be held.
 func (ep *endpoint) takeOver(p *pipe) {
+	// On a reconnect, a ROUTER or PAIR may still hold the connection it lost.
+	if ep.outCh != nil && p.retain {
+		peerType, _ := p.conn.PeerMetadata().Get("Socket-Type")
+		p.confirm = string(peerType) == "ROUTER" || string(peerType) == "PAIR"
+	}
 	id, explicit := p.conn.PeerMetadata().Get("Identity")
 	explicit = explicit && len(id) > 0
 	switch {
