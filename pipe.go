@@ -494,6 +494,12 @@ func (p *pipe) inprocWriteLoop(closeCh <-chan struct{}) {
 // deliver puts pm on the inproc peer's receive queue. It returns false if the
 // writer has to stop.
 func (p *pipe) deliver(pm pipeMsg, closeCh <-chan struct{}) bool {
+	// ZMTP has no way to send a message without frames, so over a transport
+	// nothing arrives. The same here: a nil message would also read as the
+	// sign of a dead pipe.
+	if len(pm.prefix) == 0 && len(pm.body) == 0 {
+		return true
+	}
 	peer := p.peer
 	msg := buildInprocMsg(pm)
 	select {

@@ -416,7 +416,8 @@ type socketBase struct {
      `c.Close()`, return (silently dropped). On compatible: create
      pipe, `pipes.add(p)`, `p.start()`, signal `pipeAdded` (§4.7).
 4. Acceptor goroutine exits when `closeCh` is closed (via
-   `ln.Close()`). All tracked handshake goroutines are waited via
+   `ln.Close()`) or `Accept` returns `net.ErrClosed`. Any other `Accept`
+   error is retried, after a delay doubling from 5 ms to 1 s. All tracked handshake goroutines are waited via
    `sb.wg.Wait()` in `close()`.
 
 `socketBase.connect(ctx context.Context, endpoint, socketType string)`:

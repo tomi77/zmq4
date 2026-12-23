@@ -11,7 +11,8 @@ const (
 	// EventAccepted is emitted when a raw incoming connection is accepted,
 	// before the ZMTP handshake starts.
 	EventAccepted
-	// EventAcceptFailed is emitted when the accept loop encounters an error.
+	// EventAcceptFailed is emitted when accepting a connection fails. The
+	// listener tries again after a delay, so it can repeat.
 	EventAcceptFailed
 	// EventConnected is emitted after transport.Dial succeeds, before the
 	// ZMTP handshake starts.
