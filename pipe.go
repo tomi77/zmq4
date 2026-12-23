@@ -110,6 +110,10 @@ type pipe struct {
 	confirm       bool
 	confirmWithin time.Duration
 
+	// dropWhenFull says that a message that finds the receive queue full is
+	// dropped instead of holding up the reader.
+	dropWhenFull bool
+
 	// accept, if set, is asked about the first frame of each received message.
 	accept func([]byte) bool
 
@@ -300,6 +304,10 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			continue
 		}
 		if !f.More {
+			if p.dropWhenFull && len(p.inCh) == cap(p.inCh) {
+				msg = msg[:0] // the reader is the only sender on inCh
+				continue
+			}
 			select {
 			case p.inCh <- msg:
 				select {
@@ -605,6 +613,9 @@ func (p *pipe) deliver(pm pipeMsg, closeCh <-chan struct{}) bool {
 		return true
 	}
 	peer := p.peer
+	if peer.dropWhenFull && len(peer.inCh) == cap(peer.inCh) {
+		return true // this writer is the only sender on inCh
+	}
 	msg := buildInprocMsg(pm)
 	select {
 	case peer.inCh <- msg:
@@ -859,6 +870,22 @@ func (ps *pipeSet) sendable() []*pipe {
 		live = append(live, ps.parked...)
 	}
 	return live
+}
+
+// departedReadable reports whether a departed peer has left anything to read.
+// A listed pipe can be empty: Recv may take its last message directly.
+func (ps *pipeSet) departedReadable() bool {
+	if ps.nDeparted.Load() == 0 {
+		return false
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for _, p := range ps.departed {
+		if len(p.inCh) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // recvDeparted takes the next message left by a departed peer. It returns a nil

@@ -1,6 +1,7 @@
 package zap
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 
@@ -24,12 +25,23 @@ func NewClient(r *Router) *Client {
 // statusCode is one of the Status* constants ("200", "300", "400", "500").
 // Returns ErrRouterClosed if the Router has been shut down.
 func (c *Client) Authenticate(domain, address, identity, mechanism string, credentials [][]byte) (statusCode, userID string, metadata wire.Metadata, err error) {
+	return c.AuthenticateContext(context.Background(), domain, address, identity, mechanism, credentials)
+}
+
+// AuthenticateContext is Authenticate that gives up when ctx is done, and then
+// returns ctx.Err(). A request that is still waiting its turn by then never
+// reaches the handler.
+func (c *Client) AuthenticateContext(ctx context.Context, domain, address, identity, mechanism string, credentials [][]byte) (statusCode, userID string, metadata wire.Metadata, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", nil, err
+	}
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return "", "", nil, fmt.Errorf("zap: generate request ID: %w", err)
 	}
 	replyCh := make(chan zapResult, 1)
 	env := zapEnvelope{
+		ctx: ctx,
 		req: Request{
 			Version:     "1.0",
 			RequestID:   id[:],
@@ -52,6 +64,8 @@ func (c *Client) Authenticate(domain, address, identity, mechanism string, crede
 	case result = <-replyCh:
 	case <-c.router.closeCh:
 		return "", "", nil, ErrRouterClosed
+	case <-ctx.Done():
+		return "", "", nil, ctx.Err()
 	}
 	if result.err != nil {
 		return "", "", nil, result.err

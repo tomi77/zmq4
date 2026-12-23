@@ -12,6 +12,8 @@ import (
 	"github.com/tomi77/zmq4/internal/security"
 	"github.com/tomi77/zmq4/internal/transport"
 	"github.com/tomi77/zmq4/internal/transport/inproc"
+	"github.com/tomi77/zmq4/internal/wire"
+	zmqzap "github.com/tomi77/zmq4/zap"
 )
 
 // linkOrStorePipe settles how p moves its messages: directly to the peer's
@@ -33,6 +35,25 @@ func declineInproc(c *conn.Conn) {
 	if end, ok := c.Transport().(inproc.End); ok {
 		end.Arrive(nil)
 	}
+}
+
+// boundZAP is a ZAP caller that gives up with the handshake it works for.
+type boundZAP struct {
+	ctx    context.Context
+	caller interface {
+		AuthenticateContext(ctx context.Context, domain, address, identity, mechanism string, credentials [][]byte) (string, string, wire.Metadata, error)
+	}
+}
+
+func (b boundZAP) Authenticate(domain, address, identity, mechanism string, credentials [][]byte) (string, string, wire.Metadata, error) {
+	return b.caller.AuthenticateContext(b.ctx, domain, address, identity, mechanism, credentials)
+}
+
+func zapWithin(ctx context.Context, caller security.ZAPCaller) security.ZAPCaller {
+	if c, ok := caller.(*zmqzap.Client); ok {
+		return boundZAP{ctx: ctx, caller: c}
+	}
+	return caller
 }
 
 // compatiblePeers maps local socket type to allowed peer socket types.
@@ -102,6 +123,10 @@ type socketBase struct {
 	// closeFn, when non-nil, is called inside close() before waiting for
 	// goroutines. Used by PUB/XPUB to close pubPipes and wait for their wg.
 	closeFn func()
+	// inbound, if set, says what a new pipe does with what it receives. Sockets
+	// that do not read every peer use it: a reader that waits for room in a
+	// queue never learns that its peer has left.
+	inbound func(*pipe)
 }
 
 func newSocketBase(cfg *socketConfig) socketBase {
@@ -218,7 +243,7 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 	}
 	if sb.cfg.zapCaller != nil {
 		if zc, ok := mech.(security.ZAPConfigurer); ok {
-			zc.ConfigureZAP(sb.cfg.zapCaller, sb.cfg.zapDomain)
+			zc.ConfigureZAP(zapWithin(hsCtx, sb.cfg.zapCaller), sb.cfg.zapDomain)
 		}
 	}
 	if pas, ok := mech.(security.PeerAddrSetter); ok {
@@ -327,6 +352,9 @@ func (sb *socketBase) addConn(c *conn.Conn, localSocketType string, ep *endpoint
 	p := newPipe(c, identity, sb.cfg.sndHWM, sb.cfg.rcvHWM, sb.cfg.sndOverflow)
 	sb.adopt(p)
 	sb.attach(p, c, ep)
+	if sb.inbound != nil {
+		sb.inbound(p)
+	}
 	if sb.uniqueIdentity {
 		// Held until p is in the set, so that two peers cannot both claim it.
 		sb.identityMu.Lock()
