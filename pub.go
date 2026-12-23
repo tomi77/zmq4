@@ -276,7 +276,7 @@ func (ps *pubPipeSet) add(pp *pubPipe) {
 
 // addPublisherPeer registers and starts the pipe of a new subscriber peer.
 func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSet, subNotify chan<- Message) (link, error) {
-	signalInprocNoPipe(c)
+	declineInproc(c)
 	pp := newPubPipe(c, subNotify, sb.cfg.sndHWM)
 	pp.onDisconnect = sb.publisherPeerLeft
 	pp.closeCh = sb.closeCh

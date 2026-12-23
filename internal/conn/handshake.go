@@ -474,6 +474,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			peerMeta: peerMeta,
 
 			maxMessage: cfg.maxMessageSize,
+			heard:      make(chan struct{}),
 		}
 		if zu, ok := mech.(security.ZAPUser); ok {
 			c.userID = zu.ZAPUserID()
@@ -483,6 +484,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		if _, inproc := c.InprocPairID(); !inproc {
 			c.live = &liveness{raw: raw}
 			if cfg.heartbeatInterval > 0 {
+				c.probeTTL = pingTTL(cfg.heartbeatInterval, cfg.heartbeatTimeout)
 				c.live.maxIdle = cfg.heartbeatInterval + cfg.heartbeatTimeout
 			}
 			source = c.live

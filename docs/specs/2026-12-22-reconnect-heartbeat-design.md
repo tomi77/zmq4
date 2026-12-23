@@ -69,3 +69,16 @@ forwarded only when it has matched every subscribe. A full queue under the
 
 Reconnect goroutines are not part of the wait that precedes lingering. While
 lingering they keep trying only as long as something is queued.
+
+**Amendment (2026-12-23).** A `ROUTER` or `PAIR` server can turn a connection
+away after the handshake, which the client cannot see at once. A reconnected
+pipe whose peer is one of them therefore sends `PING` first, and starts on its
+queue when the peer sends anything but `ERROR`: only a connection that was
+taken is read. The wait also ends when the connection does, leaving the queue
+for the next one, and after the handshake timeout, for peers that do not answer
+`PING`. A closing socket waits for this within its linger period. `v1.0.0` of
+this library hands a `PING` to the application as a message.
+
+Over `inproc`, the two ends of a connection share one record of whether they
+link their pipes. An end that fails or gives up declines by closing, so the
+other one never waits for it.

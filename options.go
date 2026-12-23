@@ -307,6 +307,14 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // XSUB discard theirs, and SUB and XSUB subscribe again. Data already written
 // can be lost.
 //
+// A ROUTER or PAIR server can turn a new connection away, for example while it
+// still holds the old one. So after reconnecting to one, the queue is sent only
+// once the server has answered a PING, or after the handshake timeout for a
+// server that does not answer. Not covered: a libzmq server that is already
+// taken (a PAIR with a peer, a ROUTER with that identity) keeps the new
+// connection and answers PING on it, but ignores what it receives; and what is
+// sent on the first connection of a Connect is not held back.
+//
 // A connection counts as lost once what it delivered has been taken in, so an
 // application that does not read a full queue delays the reconnect.
 func WithReconnect(min, max time.Duration) Option {

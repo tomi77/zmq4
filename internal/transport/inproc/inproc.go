@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tomi77/zmq4/internal/transport/internal/sentinels"
@@ -15,21 +16,91 @@ import (
 // inproc data fast-path (optimization C).
 var pairIDCounter uint64
 
+// A Party carries the messages of one end of a connection, if that end wants
+// them to bypass the byte stream. All three methods are called with the
+// meeting locked.
+type Party interface {
+	Join(other Party) // both ends brought one
+	Alone()           // the other end will bring none
+	Gone() bool       // gave up waiting
+}
+
+// An End is one side of an inproc connection. The two sides agree once on how
+// to talk: each arrives with a Party, or with nil to decline. Closing an end
+// that has not arrived declines, so a side that fails never leaves the other
+// waiting.
+type End interface {
+	// Arrive counts only the first time for each end.
+	Arrive(p Party)
+	// Locked runs f while no end can arrive.
+	Locked(f func())
+}
+
+// meeting is shared by the two ends of one net.Pipe.
+type meeting struct {
+	mu      sync.Mutex
+	arrived [2]bool
+	party   [2]Party
+}
+
 // inprocNetConn wraps a net.Conn with a pairID identifying which net.Pipe
 // pair this end belongs to. Both ends of the same net.Pipe share a pairID.
 type inprocNetConn struct {
 	net.Conn
-	pairID uint64
+	pairID  uint64
+	meeting *meeting
+	side    int
 }
 
 // PairID returns the pair identifier shared by both halves of a net.Pipe.
 func (i *inprocNetConn) PairID() uint64 { return i.pairID }
 
+func (i *inprocNetConn) Arrive(p Party) {
+	m := i.meeting
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.arrived[i.side] {
+		return
+	}
+	m.arrived[i.side] = true
+	other := 1 - i.side
+	if !m.arrived[other] {
+		m.party[i.side] = p
+		return
+	}
+	q := m.party[other]
+	m.party[other] = nil
+	if q != nil && q.Gone() {
+		q = nil
+	}
+	switch {
+	case p != nil && q != nil:
+		p.Join(q)
+	case p != nil:
+		p.Alone()
+	case q != nil:
+		q.Alone()
+	}
+}
+
+func (i *inprocNetConn) Locked(f func()) {
+	i.meeting.mu.Lock()
+	defer i.meeting.mu.Unlock()
+	f()
+}
+
+func (i *inprocNetConn) Close() error {
+	i.Arrive(nil)
+	return i.Conn.Close()
+}
+
 // newPair allocates a fresh net.Pipe and wraps both ends with a shared pairID.
 func newPair() (server, client net.Conn) {
 	id := atomic.AddUint64(&pairIDCounter, 1)
 	a, b := net.Pipe()
-	return &inprocNetConn{Conn: a, pairID: id}, &inprocNetConn{Conn: b, pairID: id}
+	m := &meeting{}
+	return &inprocNetConn{Conn: a, pairID: id, meeting: m, side: 0},
+		&inprocNetConn{Conn: b, pairID: id, meeting: m, side: 1}
 }
 
 // Listen registers name in the inproc registry and returns a net.Listener.
