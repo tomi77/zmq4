@@ -24,6 +24,7 @@ type ServerState struct {
 	domain   string
 	peerAddr string
 	zapMeta  wire.Metadata
+	userID   string // from the ZAP reply
 }
 
 // Authenticator decides whether to accept a (username, password) pair.
@@ -105,7 +106,7 @@ func (s *ServerState) Receive(cmd wire.Command) (out *wire.Command, done bool, e
 				return nil, false, perr
 			}
 			if s.zap != nil {
-				code, _, zapMeta, zapErr := s.zap.Authenticate(
+				code, userID, zapMeta, zapErr := s.zap.Authenticate(
 					s.domain, s.peerAddr, "", "PLAIN",
 					[][]byte{body.Username, body.Password},
 				)
@@ -113,6 +114,7 @@ func (s *ServerState) Receive(cmd wire.Command) (out *wire.Command, done bool, e
 					return s.failZAPDenied(code)
 				}
 				s.zapMeta = zapMeta
+				s.userID = userID
 			} else if authErr := s.auth(body.Username, body.Password); authErr != nil {
 				return s.failAuthRejected(authErr)
 			}
@@ -164,7 +166,8 @@ func (s *ServerState) failAuthRejected(authErr error) (*wire.Command, bool, erro
 
 func (s *ServerState) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
 	s.failed = true
-	reason := seccommon.SanitizeReason("ZAP " + statusCode)
+	statusCode = seccommon.ZAPStatus(statusCode)
+	reason := statusCode
 	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
 	if encErr != nil {
 		return nil, false, fmt.Errorf("plain: encode ERROR: %w", encErr)
@@ -180,3 +183,6 @@ func (s *ServerState) failPeerError(cmd wire.Command) error {
 	}
 	return fmt.Errorf("%w: %s", ErrPeerError, ec.Reason)
 }
+
+// ZAPUserID returns the User-Id of the ZAP reply that accepted the peer.
+func (s *ServerState) ZAPUserID() string { return s.userID }

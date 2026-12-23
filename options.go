@@ -49,6 +49,7 @@ type socketConfig struct {
 	monitorCh        chan<- SocketEvent // non-nil when WithMonitor is used
 	linger           time.Duration      // how long Close flushes send queues; default 0
 	maxFrameSize     int64              // body limit of a received frame; default wire.MaxFrameBodySize
+	maxMessageSize   int64              // zero means no limit
 	routerHandover   bool               // ROUTER: a new peer takes over a taken identity
 
 	heartbeatInterval time.Duration // how often a PING is sent; 0 = never
@@ -267,6 +268,18 @@ func WithMaxFrameSize(n int64) Option {
 	return func(cfg *socketConfig) { cfg.maxFrameSize = n }
 }
 
+// WithMaxMessageSize limits each received message: the bytes of all its frames
+// plus 64 for every frame, so that empty frames count too. A peer that exceeds it
+// is disconnected. There is no limit by default. It does not apply where messages
+// pass between two inproc sockets without being framed.
+// Panics if n <= 0.
+func WithMaxMessageSize(n int64) Option {
+	if n <= 0 {
+		panic("zmq4: WithMaxMessageSize: n must be > 0")
+	}
+	return func(cfg *socketConfig) { cfg.maxMessageSize = n }
+}
+
 // WithHeartbeat sends a PING to every peer each interval, and drops a
 // connection on which nothing arrives within timeout of one. It finds peers
 // that vanished without closing the connection. Off by default; not used on
@@ -306,6 +319,9 @@ func WithReconnect(min, max time.Duration) Option {
 // connOptions returns the settings of each connection.
 func (cfg *socketConfig) connOptions() []conn.Option {
 	opts := []conn.Option{conn.WithMaxFrameBodySize(cfg.maxFrameSize)}
+	if cfg.maxMessageSize > 0 {
+		opts = append(opts, conn.WithMaxMessageSize(cfg.maxMessageSize))
+	}
 	if cfg.heartbeatInterval > 0 {
 		opts = append(opts, conn.WithHeartbeat(cfg.heartbeatInterval, cfg.heartbeatTimeout))
 	}

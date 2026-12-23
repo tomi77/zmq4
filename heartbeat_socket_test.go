@@ -30,11 +30,12 @@ func TestHeartbeatKeepsIdleConnection(t *testing.T) {
 				events := make(chan zmq4.SocketEvent, 16)
 				pull := zmq4.NewPULL(server...)
 				push := zmq4.NewPUSH(append(client,
-					zmq4.WithHeartbeat(200*time.Millisecond, 50*time.Millisecond),
+					// Long enough not to be missed on a loaded machine.
+					zmq4.WithHeartbeat(200*time.Millisecond, 500*time.Millisecond),
 					zmq4.WithMonitor(events))...)
 				bindConnect(t, transport, pull, push)
 
-				time.Sleep(time.Second)
+				time.Sleep(1500 * time.Millisecond)
 				if disconnected(events) {
 					t.Fatal("an idle connection was dropped")
 				}

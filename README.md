@@ -100,7 +100,9 @@ Messages already received from a peer stay readable after it disconnects.
 ## Queues and high-water marks
 
 Each peer has a send queue and a receive queue, 1000 messages each by default
-(`WithSndHWM`, `WithRcvHWM`). The limits count messages, not bytes.
+(`WithSndHWM`, `WithRcvHWM`). The limits count messages, not bytes. To bound
+what a peer can make you hold, `WithMaxFrameSize` limits each frame (32 MiB by
+default) and `WithMaxMessageSize` a whole message (unlimited by default).
 
 `PUSH`, `DEALER` and `REQ` pass over a peer whose send queue is full, so one that
 stops reading does not hold up the others; what follows applies to them once
@@ -132,6 +134,9 @@ go func() {
 }()
 ```
 
+A server reports a peer it turns away after the handshake, such as a duplicate
+identity, as `EventDisconnected` with `Err` set.
+
 The socket never blocks on the channel: events are dropped while it is full. The
 socket closes the channel, so do not close it or share it between sockets.
 
@@ -160,6 +165,8 @@ for _, ev := range ready {
 A `Poller` belongs to one goroutine. `POLLOUT` means that some peer has room in
 its queue, whatever the `REQ`/`REP` turn is. `PUB` and `XPUB` are always ready
 for `POLLOUT`; `XPUB` is ready for `POLLIN` while subscriptions wait for `Recv`.
+`REQ` is ready for `POLLIN` only for the reply it is waiting for, or when the
+peer it asked is gone.
 
 ## Security
 
@@ -225,6 +232,7 @@ handled one at a time, so a slow handler delays every handshake.
 
 `Reply.Metadata` replaces what the peer announced under the same name, so a
 handler can set `Identity` to choose the routing id that `ROUTER` uses.
+`Reply.UserID` appears on the server's `EventHandshakeSucceeded`.
 
 An identity belongs to one peer at a time: `ROUTER` disconnects a second peer
 that announces it, unless `WithRouterHandover` lets the newcomer take over.

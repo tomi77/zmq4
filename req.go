@@ -25,7 +25,16 @@ func NewREQ(opts ...Option) *REQ {
 	s := &REQ{base: newSocketBase(newSocketConfig(opts))}
 	s.base.pipes.dropInbound = true // Recv reads the active pipe directly
 	s.base.cfg.sndOverflow = Block  // a dropped request would never be answered
+	s.base.replyPipe = s.awaited
+	s.base.inboxReady = make(chan struct{}, 1)
 	return s
+}
+
+// awaited returns the pipe the pending reply will come from.
+func (s *REQ) awaited() *pipe {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activePipe
 }
 
 func (s *REQ) Bind(ctx context.Context, endpoint string) error {
@@ -39,6 +48,9 @@ func (s *REQ) Connect(ctx context.Context, endpoint string) error {
 // Send selects a pipe, prepends empty delimiter, sends msg.
 // Returns ErrState if already in "sent" state.
 func (s *REQ) Send(ctx context.Context, msg Message) error {
+	if s.base.closed() {
+		return ErrClosed
+	}
 	s.mu.Lock()
 	if s.sent {
 		s.mu.Unlock()
@@ -61,6 +73,11 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 	s.mu.Lock()
 	s.activePipe = p
 	s.mu.Unlock()
+	// The reply may be in already, before a Poller knew where to look.
+	select {
+	case s.base.inboxReady <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
@@ -69,6 +86,9 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 // peer to take the request. If ctx is done first, the request
 // stays pending and Recv may be called again.
 func (s *REQ) Recv(ctx context.Context) (Message, error) {
+	if s.base.closed() {
+		return nil, ErrClosed
+	}
 	s.mu.Lock()
 	if !s.sent {
 		s.mu.Unlock()
@@ -84,6 +104,9 @@ func (s *REQ) Recv(ctx context.Context) (Message, error) {
 	select {
 	case msg, ok := <-p.inCh:
 		if !ok {
+			if s.base.closed() {
+				return nil, ErrClosed
+			}
 			s.mu.Lock()
 			s.sent = false
 			s.activePipe = nil
@@ -127,11 +150,12 @@ func discardQueued(p *pipe) {
 	}
 }
 
-// stripDelimiter removes leading empty-body frames from a message.
+// stripDelimiter removes the delimiter frame from a reply. Empty frames after
+// it belong to the reply.
 // If no delimiter is found, returns msg unchanged (DEALER→REQ path).
 func stripDelimiter(msg Message) Message {
-	for len(msg) > 0 && len(msg[0]) == 0 {
-		msg = msg[1:]
+	if len(msg) > 0 && len(msg[0]) == 0 {
+		return msg[1:]
 	}
 	return msg
 }

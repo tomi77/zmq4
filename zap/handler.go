@@ -30,7 +30,9 @@ type Request struct {
 type Reply struct {
 	StatusCode string // "200", "300", "400", or "500"
 	StatusText string // human-readable status description
-	UserID     string // application-level user identifier (may be empty)
+	// UserID identifies the user to the application (may be empty). The server
+	// socket reports it on EventHandshakeSucceeded, see WithMonitor.
+	UserID string
 	// Metadata is added to what the peer announced about itself. A property
 	// here replaces the peer's one of the same name (in any letter case), so
 	// Identity sets the peer's routing id in ROUTER. Socket-Type is ignored.

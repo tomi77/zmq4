@@ -48,6 +48,9 @@ func (s *ROUTER) Recv(ctx context.Context) (Message, error) {
 // Returns ErrNoIdentity if msg is empty or msg[0] is empty.
 // Returns ErrNoRoute if no pipe has that identity.
 func (s *ROUTER) Send(ctx context.Context, msg Message) error {
+	if s.base.closed() {
+		return ErrClosed
+	}
 	if len(msg) == 0 || len(msg[0]) == 0 {
 		return ErrNoIdentity
 	}

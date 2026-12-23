@@ -66,6 +66,7 @@ type ServerState struct {
 	domain   string
 	peerAddr string
 	zapMeta  wire.Metadata
+	userID   string // from the ZAP reply
 }
 
 // NewServer constructs a CURVE ServerState. Panics if opts.Authorizer
@@ -205,7 +206,7 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 	clonedMd := seccommon.CloneMetadata(md)
 
 	if s.zap != nil {
-		code, _, zapMeta, zapErr := s.zap.Authenticate(
+		code, userID, zapMeta, zapErr := s.zap.Authenticate(
 			s.domain, s.peerAddr, "",
 			"CURVE", [][]byte{peerLongPub[:]},
 		)
@@ -213,6 +214,7 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 			return s.failZAPDenied(code)
 		}
 		s.zapMeta = zapMeta
+		s.userID = userID
 	} else if authErr := s.authorizer(peerLongPub, clonedMd); authErr != nil {
 		return s.failAuthRejected(authErr)
 	}
@@ -242,7 +244,8 @@ func (s *ServerState) failAuthRejected(authErr error) (*wire.Command, bool, erro
 
 func (s *ServerState) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
 	s.failed = true
-	reason := seccommon.SanitizeReason("ZAP " + statusCode)
+	statusCode = seccommon.ZAPStatus(statusCode)
+	reason := statusCode
 	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
 	if encErr != nil {
 		return nil, false, fmt.Errorf("curve: encode ERROR: %w", encErr)
@@ -379,3 +382,6 @@ func (s *ServerState) Close() {
 // (ClientState also implements security.ClientMechanism — that
 // assertion lives in interfaces_conformance_test.go to avoid a cycle.)
 var _ security.Mechanism = (*ServerState)(nil)
+
+// ZAPUserID returns the User-Id of the ZAP reply that accepted the peer.
+func (s *ServerState) ZAPUserID() string { return s.userID }

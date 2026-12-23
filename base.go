@@ -132,6 +132,8 @@ type socketBase struct {
 
 	// retain says that the send queue of an outgoing connection outlives it.
 	retain bool
+	// replyPipe, if set, returns the only pipe Recv reads from, or nil.
+	replyPipe func() *pipe
 
 	// uniqueIdentity says that peers are addressed by identity, so no two may
 	// share one. identityMu makes checking and adding a peer one step.
@@ -242,6 +244,14 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 	defer sb.wg.Done()
 	hsCtx, cancel := context.WithTimeout(context.Background(), sb.cfg.handshakeTimeout)
 	defer cancel()
+	// Close does not wait for a peer, or a handler, that takes its time.
+	go func() {
+		select {
+		case <-sb.closeCh:
+			cancel()
+		case <-hsCtx.Done():
+		}
+	}()
 
 	addr := raw.RemoteAddr().String()
 	sb.emit(SocketEvent{Type: EventAccepted, Endpoint: addr})
@@ -264,8 +274,9 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: addr, Err: err})
 		return // raw already closed by F4 on handshake failure
 	}
-	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: addr})
+	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: addr, UserID: c.UserID()})
 	if _, err := sb.addConn(c, socketType, nil); err != nil {
+		sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr, Err: err})
 		// Unblock any inproc partner that stored itself in inprocPendingPipes while
 		// waiting for this server-side linkOrStorePipe call. Without this, the
 		// client's pipe goroutines block on linkReady indefinitely.
@@ -508,6 +519,9 @@ func (sb *socketBase) close() {
 // recvAny fair-queues across all pipes. For the common single-peer case it
 // uses a plain select to avoid reflect.Select overhead and slice allocation.
 func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
+	if sb.closed() {
+		return nil, nil, ErrClosed
+	}
 	for {
 		// Every wait below also watches added, so a peer that connects while we
 		// are blocked is picked up. It is read before the pipes are looked at:
@@ -627,6 +641,9 @@ func recvFromPipes(ctx context.Context, pipes []*pipe, closeCh, added <-chan str
 // none does, for any of them. Under the Drop policy it drops pm instead. before,
 // if non-nil, runs on each pipe tried.
 func (sb *socketBase) sendToAny(ctx context.Context, pm pipeMsg, before func(*pipe)) (*pipe, error) {
+	if sb.closed() {
+		return nil, ErrClosed
+	}
 	signal := &sb.pipes.room
 	var room <-chan struct{} // non-nil once every peer was found full
 	counted := false

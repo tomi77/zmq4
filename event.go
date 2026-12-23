@@ -25,7 +25,9 @@ const (
 	// EventHandshakeFailed is emitted when a ZMTP handshake fails.
 	EventHandshakeFailed
 	// EventDisconnected is emitted when a pipe is removed due to an unexpected
-	// peer-initiated connection drop while the socket is still open.
+	// peer-initiated connection drop while the socket is still open. A socket
+	// also emits it, with Err set, for an accepted peer that it turns away after
+	// the handshake, e.g. with [ErrDuplicateIdentity].
 	EventDisconnected
 	// EventClosed is emitted once per pipe during socket.Close().
 	EventClosed
@@ -38,5 +40,8 @@ const (
 type SocketEvent struct {
 	Type     EventType
 	Endpoint string // transport address; format varies by context (see WithMonitor)
-	Err      error  // non-nil for *Failed and EventHandshakeFailed events
+	Err      error  // non-nil for *Failed events, and for a peer turned away
+	// UserID is what the ZAP handler replied for this peer. It is set only on
+	// EventHandshakeSucceeded of an accepted connection.
+	UserID string
 }

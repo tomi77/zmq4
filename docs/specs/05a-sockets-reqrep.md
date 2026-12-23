@@ -942,3 +942,7 @@ CI cadence: nightly + on demand. Not gating every push.
   - `04-connection-layer.md` §3 (Conn API), §4.2 (PeerMetadata defensive clone), §5 (error model).
 - libzmq man pages: [`zmq_socket(3)`](http://api.zeromq.org/4-3:zmq-socket) (REQ, REP, DEALER, ROUTER), [`zmq_connect(3)`](http://api.zeromq.org/4-3:zmq-connect), [`zmq_bind(3)`](http://api.zeromq.org/4-3:zmq-bind).
 - Go stdlib: `context.Context`, `crypto/rand`, `net.Pipe`, `sync.Mutex`.
+
+**Amendment (2026-12-23).** `REQ.Recv` removes one empty delimiter frame; empty
+frames after it belong to the reply. Operations on a closed socket return
+`ErrClosed` before any other check.

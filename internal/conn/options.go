@@ -12,6 +12,8 @@ type config struct {
 	maxMetadataSize         int
 	maxHandshakeCommandSize int
 	maxFrameBodySize        int64
+	// Zero means no limit.
+	maxMessageSize int64
 
 	// Zero disables heartbeats.
 	heartbeatInterval time.Duration
@@ -74,6 +76,19 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 		panic("conn: WithHeartbeat: interval and timeout must be positive")
 	}
 	return func(c *config) { c.heartbeatInterval, c.heartbeatTimeout = interval, timeout }
+}
+
+// MessageFrameCost is what each frame adds to the size of its message, on top of
+// its body: the memory it takes even when empty.
+const MessageFrameCost = 64
+
+// WithMaxMessageSize caps the bodies of the frames of one message, plus
+// MessageFrameCost for each. Panics if n <= 0.
+func WithMaxMessageSize(n int64) Option {
+	if n <= 0 {
+		panic("conn: WithMaxMessageSize: n must be positive")
+	}
+	return func(c *config) { c.maxMessageSize = n }
 }
 
 // WithMaxFrameBodySize caps the body of post-handshake frames. Default

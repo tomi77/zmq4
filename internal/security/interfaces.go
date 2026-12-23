@@ -93,6 +93,12 @@ type ZAPCaller interface {
 	Authenticate(domain, address, identity, mechanism string, credentials [][]byte) (statusCode, userID string, metadata wire.Metadata, err error)
 }
 
+// ZAPUser is implemented by server-side mechanisms that can say whom ZAP
+// accepted.
+type ZAPUser interface {
+	ZAPUserID() string
+}
+
 // ZAPConfigurer is implemented by server-side mechanisms that support ZAP.
 // base.go calls ConfigureZAP immediately after mechanism creation when the
 // socket was configured with WithZAPDomain.

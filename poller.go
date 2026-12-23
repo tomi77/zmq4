@@ -139,7 +139,11 @@ func phase1(items []pollEntry) []Event {
 	for _, item := range items {
 		pipes := item.base.pipes.all()
 		var got Events
-		if item.events&POLLIN != 0 {
+		if item.events&POLLIN != 0 && item.base.replyPipe != nil {
+			if pp := item.base.replyPipe(); pp != nil && !item.base.closed() && (len(pp.inCh) > 0 || pp.inChClosed.Load()) {
+				got |= POLLIN
+			}
+		} else if item.events&POLLIN != 0 {
 			if item.base.pipes.nDeparted.Load() > 0 || len(item.base.inbox) > 0 {
 				got |= POLLIN
 			}
@@ -244,10 +248,16 @@ func buildCases(items []pollEntry, timerCh <-chan time.Time) ([]reflect.SelectCa
 		appendCase(reflect.ValueOf(item.base.pipes.currentAdded()), tagRebuild)
 		pipes := item.base.pipes.all()
 		if item.events&POLLIN != 0 {
-			// nil, and so never ready, except on XPUB.
+			// nil, and so never ready, except on XPUB and REQ.
 			appendCase(reflect.ValueOf(item.base.inboxReady), tagWakeup)
-			for _, pp := range pipes {
-				appendCase(reflect.ValueOf(pp.inReady), tagWakeup)
+			if item.base.replyPipe != nil {
+				if pp := item.base.replyPipe(); pp != nil {
+					appendCase(reflect.ValueOf(pp.inReady), tagWakeup)
+				}
+			} else {
+				for _, pp := range pipes {
+					appendCase(reflect.ValueOf(pp.inReady), tagWakeup)
+				}
 			}
 		}
 		if item.events&POLLOUT != 0 {
