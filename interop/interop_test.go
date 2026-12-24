@@ -5,14 +5,13 @@
 //
 // These tests are gated by the "interop" build tag and require:
 //   - Linux (fixture uses --network=host and host bind-mounts)
-//   - Docker with the zmq4-interop-bridge:latest image
+//   - Docker; the bridge image is built when it is missing
 //
-// Build and run:
+// Run:
 //
-//	docker build -t zmq4-interop-bridge:latest \
-//	  -f internal/conn/interop/Dockerfile \
-//	  internal/conn/interop/bridge
-//	go test -race -tags interop -v ./interop/...
+//	go test -race -tags interop -v ./interop
+//
+// Without Docker the tests are skipped, unless ZMQ4_INTEROP_REQUIRED is set.
 package zmq4_interop_test
 
 import (
@@ -21,6 +20,8 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,12 +109,13 @@ func TestInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server keypair: %v", err)
 	}
-	defer serverSec.Zero()
+	// Not defer: the parallel subtests run after this function has returned.
+	t.Cleanup(serverSec.Zero)
 	clientPub, clientSec, err := curve.GenerateKeyPair(nil)
 	if err != nil {
 		t.Fatalf("client keypair: %v", err)
 	}
-	defer clientSec.Zero()
+	t.Cleanup(clientSec.Zero)
 
 	for _, row := range buildMatrix() {
 		row := row
@@ -148,6 +150,10 @@ func TestInteropNegMechanismMismatch(t *testing.T) {
 	err := req.Connect(ctx, peer.ResolvedEndpoint)
 	if err == nil {
 		t.Fatal("expected error when connecting with NULL to PLAIN server, got nil")
+	}
+	// The peer has to be there to refuse us.
+	if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" {
+		t.Fatalf("the handshake was not reached: %v", err)
 	}
 }
 
@@ -267,6 +273,12 @@ func runInteropRow(t *testing.T,
 func runGoSocket(t *testing.T, ctx context.Context, row interopRow, ep string, opts goOpts, dial bool, peer *fixture.Peer) {
 	t.Helper()
 
+	// The scenarios close the socket right after the last Send, and by default
+	// Close discards what has not been written yet.
+	linger := zmq4.WithLinger(5 * time.Second)
+	opts.serverOpts = append(slices.Clone(opts.serverOpts), linger)
+	opts.clientOpts = append(slices.Clone(opts.clientOpts), linger)
+
 	goType, _ := socketTypeNames(row)
 
 	switch goType {
@@ -279,7 +291,7 @@ func runGoSocket(t *testing.T, ctx context.Context, row interopRow, ep string, o
 	case "ROUTER":
 		runGoROUTER(t, ctx, ep, opts, row.scenario, dial)
 	case "PUB":
-		runGoPUB(t, ctx, ep, opts, row.scenario, dial)
+		runGoPUB(t, ctx, ep, opts, row.scenario, dial, peer)
 	case "SUB":
 		runGoSUB(t, ctx, ep, opts, row.scenario, dial)
 	case "XPUB":
@@ -293,7 +305,6 @@ func runGoSocket(t *testing.T, ctx context.Context, row interopRow, ep string, o
 	case "PAIR":
 		runGoPAIR(t, ctx, ep, opts, row.scenario, dial)
 	}
-	_ = peer
 }
 
 func runGoREQ(t *testing.T, ctx context.Context, ep string, opts goOpts, sc fixture.Scenario, dial bool) {
@@ -408,7 +419,7 @@ func runGoROUTER(t *testing.T, ctx context.Context, ep string, opts goOpts, sc f
 	}
 }
 
-func runGoPUB(t *testing.T, ctx context.Context, ep string, opts goOpts, sc fixture.Scenario, dial bool) {
+func runGoPUB(t *testing.T, ctx context.Context, ep string, opts goOpts, sc fixture.Scenario, dial bool, peer *fixture.Peer) {
 	t.Helper()
 	pub := zmq4.NewPUB(opts.serverOpts...)
 	defer pub.Close()
@@ -423,12 +434,20 @@ func runGoPUB(t *testing.T, ctx context.Context, ep string, opts goOpts, sc fixt
 		}
 	}
 
-	// Wait for subscriptions to propagate before sending.
-	time.Sleep(150 * time.Millisecond)
-
+	// PUB drops what it sends before the subscription arrives, so publish until
+	// the bridge has received a message and exited.
 	payload := testPayload(sc)
-	if err := pub.Send(ctx, payload); err != nil {
-		t.Fatalf("PUB.Send: %v", err)
+	for {
+		if err := pub.Send(ctx, payload); err != nil {
+			t.Fatalf("PUB.Send: %v", err)
+		}
+		select {
+		case <-peer.Done():
+			return
+		case <-ctx.Done():
+			t.Fatal("PUB: the bridge received nothing")
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -683,20 +702,32 @@ func allocBridgeListenEndpoint(t *testing.T, scheme string) (endpoint, sharedDir
 	return "", ""
 }
 
+// lastPort is the last port allocGoListenEndpoint has tried.
+var lastPort atomic.Int32
+
+func init() { lastPort.Store(20000) }
+
 // allocGoListenEndpoint returns the endpoint for our Go socket to bind to when
-// we are the listener. For TCP, a free port is grabbed via a brief listen. For
-// IPC, a unique temp-dir path is used.
+// we are the listener. For TCP, a free port is found via a brief listen; it is
+// below the ephemeral range, from which a parallel test could be given the same
+// one before we bind. For IPC, a unique temp-dir path is used.
 func allocGoListenEndpoint(t *testing.T, scheme string) (endpoint, sharedDir string) {
 	t.Helper()
 	switch scheme {
 	case "tcp":
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("allocGoListenEndpoint: %v", err)
+		for {
+			port := lastPort.Add(1)
+			if port >= 32768 {
+				t.Fatal("allocGoListenEndpoint: no free port")
+			}
+			addr := fmt.Sprintf("127.0.0.1:%d", port)
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				continue // taken
+			}
+			ln.Close()
+			return "tcp://" + addr, ""
 		}
-		port := ln.Addr().(*net.TCPAddr).Port
-		ln.Close()
-		return fmt.Sprintf("tcp://127.0.0.1:%d", port), ""
 	case "ipc":
 		dir := t.TempDir()
 		path := filepath.Join(dir, "zmq.sock")

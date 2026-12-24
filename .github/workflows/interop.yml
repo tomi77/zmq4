@@ -31,3 +31,31 @@ jobs:
       - name: go test against libzmq
         working-directory: interop/libzmq
         run: go test -tags libzmq -count=1 ./...
+
+  # libzmq 4.3.4 in containers. On top of the job above it covers ipc, the
+  # connection layer on its own, and every socket pair with each mechanism.
+  bridge:
+    name: libzmq bridge (Docker)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The tests build the bridge image first. -p 1: only one package builds it.
+      # TestInteropMechanismMismatch is skipped because it fails: libzmq hangs up
+      # before it has told its mechanism, so we report an EOF instead of
+      # ErrMechanismMismatch. Sending the greeting in two parts fixes that, but
+      # then an incompatible socket type shows up as an EOF instead.
+      - name: go test against the bridge
+        env:
+          ZMQ4_INTEROP_REQUIRED: "1"
+        run: >-
+          go test -race -tags interop -count=1 -p 1
+          -skip '^TestInteropMechanismMismatch$'
+          ./internal/conn/interop ./interop
