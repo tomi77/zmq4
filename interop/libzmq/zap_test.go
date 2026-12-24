@@ -4,6 +4,7 @@ package libzmq
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	pz "github.com/pebbe/zmq4"
@@ -52,6 +53,32 @@ func TestLibzmqNULLClientWithZAP(t *testing.T) {
 				t.Fatalf("got %q", msg.String())
 			}
 		})
+	}
+}
+
+// After a temporary failure (300) a libzmq client tries again.
+func TestLibzmqRetriesAfterTemporaryZAPFailure(t *testing.T) {
+	var calls atomic.Int32
+	router := zap.NewRouter(zap.HandlerFunc(func(zap.Request) (zap.Reply, error) {
+		if calls.Add(1) == 1 {
+			return zap.Reply{StatusCode: zap.StatusTemporary}, nil
+		}
+		return zap.Reply{StatusCode: zap.StatusOK}, nil
+	}))
+	t.Cleanup(func() { router.Close() })
+	ep := freeEndpoint(t)
+	pull := zmq4.NewPULL(zmq4.WithZAPDomain(router, "d"))
+	t.Cleanup(func() { pull.Close() })
+	check(t, pull.Bind(ctx(t), ep))
+
+	push := peer(t, pz.PUSH)
+	check(t, push.Connect(ep))
+	_, err := push.Send("hi", 0)
+	check(t, err)
+	msg, err := pull.Recv(ctx(t))
+	check(t, err)
+	if msg.String() != "hi" || calls.Load() != 2 {
+		t.Fatalf("got %q after %d ZAP requests", msg.String(), calls.Load())
 	}
 }
 

@@ -218,8 +218,8 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	// closes), prefer linkReady so that the pipe stays in pipeSet for close()
 	// to snapshot — ps.remove here would strip EventClosed from the monitor.
 	if !p.awaitLink(closeCh) {
-		// Socket closed before the link was established.
-		ps.remove(p)
+		// Socket closed before the link was established. The pipe stays in the
+		// set, for close() to report its end.
 		p.closeInCh()
 		if p.conn != nil {
 			p.conn.Close()
@@ -520,8 +520,14 @@ func (p *pipe) awaitLink(closeCh <-chan struct{}) bool {
 	}
 	// Give up, unless the other end has just arrived. Both goroutines of the
 	// pipe get the same answer, and no link is made after a "no".
+	// Both channels may be ready, so look at linkReady again.
 	if p.meeting == nil {
-		return false
+		select {
+		case <-p.linkReady:
+			return true
+		default:
+			return false
+		}
 	}
 	linked := false
 	p.meeting.Locked(func() {
@@ -851,7 +857,25 @@ func (ps *pipeSet) retire(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	ps.settled(p)
-	if !ps.removeLocked(p) || ps.dropInbound || len(p.inCh) == 0 {
+	if ps.removeLocked(p) {
+		ps.depart(p)
+	}
+}
+
+// evict is retire for a pipe whose reader has yet to learn of the end. Until it
+// does, a closing socket has to find the pipe.
+func (ps *pipeSet) evict(p *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.removeLocked(p) {
+		ps.leaving = append(ps.leaving, p)
+		ps.depart(p)
+	}
+}
+
+// depart keeps what is queued on a removed pipe for Recv. ps.mu must be held.
+func (ps *pipeSet) depart(p *pipe) {
+	if ps.dropInbound || len(p.inCh) == 0 {
 		return
 	}
 	ps.seq++

@@ -27,10 +27,12 @@ const (
 	EventHandshakeFailed
 	// EventDisconnected is emitted when a pipe is removed due to an unexpected
 	// peer-initiated connection drop while the socket is still open. A socket
-	// also emits it, with Err set, for an accepted peer that it turns away after
-	// the handshake, e.g. with [ErrDuplicateIdentity].
+	// also emits it, with Err set, for a peer that it turns away after the
+	// handshake, accepted or dialled, e.g. with [ErrDuplicateIdentity] or
+	// [ErrIncompatiblePeer].
 	EventDisconnected
-	// EventClosed is emitted once per pipe during socket.Close().
+	// EventClosed is emitted once per pipe during socket.Close(), also for a
+	// connection that Close overtook before Connect could use it.
 	EventClosed
 	// EventMonitorStopped is the final event. The socket closes the monitor
 	// channel immediately after emitting it.

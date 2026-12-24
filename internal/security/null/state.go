@@ -125,6 +125,9 @@ func (s *State) Receive(cmd wire.Command) (out *wire.Command, done bool, err err
 func (s *State) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
 	s.failed = true
 	statusCode = seccommon.ZAPStatus(statusCode)
+	if statusCode == seccommon.ZAPTemporary {
+		return nil, false, fmt.Errorf("%w: status %s", security.ErrZAPTemporary, statusCode)
+	}
 	reason := statusCode
 	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
 	if encErr != nil {

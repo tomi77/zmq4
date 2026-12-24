@@ -166,6 +166,9 @@ func (s *ServerState) failAuthRejected(authErr error) (*wire.Command, bool, erro
 func (s *ServerState) failZAPDenied(statusCode string) (*wire.Command, bool, error) {
 	s.failed = true
 	statusCode = seccommon.ZAPStatus(statusCode)
+	if statusCode == seccommon.ZAPTemporary {
+		return nil, false, fmt.Errorf("%w: status %s", security.ErrZAPTemporary, statusCode)
+	}
 	reason := statusCode
 	errCmd, encErr := wire.ErrorCommand{Reason: reason}.Encode()
 	if encErr != nil {

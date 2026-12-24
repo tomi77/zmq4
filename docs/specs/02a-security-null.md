@@ -319,8 +319,9 @@ Frozen tag remains valid (additive on frozen surface).
 - `docs/specs/00-meta-overview.md` — phase plan, layering rules.
 
 **Amendment (2026-12-23).** When ZAP refuses a peer, the reason of the `ERROR`
-is the bare status code (`300`, `400` or `500`; `500` also for a failed
-handler), in NULL, PLAIN and CURVE. A `libzmq` client reports it as an
+is the bare status code (`400` or `500`; `500` also for a failed
+handler), in NULL, PLAIN and CURVE. For `300` there is no `ERROR`: the server
+closes the connection, as RFC 27 asks, and the peer tries again. A `libzmq` client reports it as an
 authentication failure with NULL and CURVE, but not with PLAIN: there its own
 server misencodes the command name (`5e 52 52 4f 52` for `05 45 52 52 4f 52`)
 and its client does not recognise a correct one. The `User-Id` of an accepting reply is kept for the monitor event.
