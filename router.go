@@ -46,7 +46,8 @@ func (s *ROUTER) Recv(ctx context.Context) (Message, error) {
 
 // Send routes to the pipe identified by msg[0], sends msg[1:].
 // Returns ErrNoIdentity if msg is empty or msg[0] is empty.
-// Returns ErrNoRoute if no pipe has that identity.
+// Returns ErrNoRoute if no pipe has that identity. With [WithImmediate] that
+// includes a peer of Connect while its connection is down or being confirmed.
 func (s *ROUTER) Send(ctx context.Context, msg Message) error {
 	if s.base.closed() {
 		return ErrClosed

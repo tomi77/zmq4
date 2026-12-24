@@ -388,6 +388,7 @@ func (sb *socketBase) attach(p *pipe, c *conn.Conn, ep *endpoint) {
 	}
 	p.ep = ep
 	p.retain = sb.retains(c)
+	p.immediate = sb.cfg.immediate
 	p.confirmWithin = sb.cfg.handshakeTimeout
 }
 
@@ -395,7 +396,7 @@ func (sb *socketBase) attach(p *pipe, c *conn.Conn, ep *endpoint) {
 // connection. A reply left for a REQ peer could answer its next request.
 func (sb *socketBase) retains(c *conn.Conn) bool {
 	peerType, _ := c.PeerMetadata().Get("Socket-Type")
-	return sb.retain && string(peerType) != "REQ"
+	return sb.retain && !sb.cfg.immediate && string(peerType) != "REQ"
 }
 
 func (p *pipe) link() link {
