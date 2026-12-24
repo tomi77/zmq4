@@ -263,10 +263,18 @@ func (sb *socketBase) doServerHandshake(raw net.Conn, socketType string) {
 		return // raw already closed by F4 on handshake failure
 	}
 	sb.emit(SocketEvent{Type: EventHandshakeSucceeded, Endpoint: addr, UserID: c.UserID()})
-	if _, err := sb.addConn(c, socketType, nil); err != nil {
-		sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: addr, Err: err})
+	sb.admit(c, socketType, nil) //nolint:errcheck // reported to the monitor
+}
+
+// admit adds the connection that the handshake made. One that is turned away is
+// reported and closed.
+func (sb *socketBase) admit(c *conn.Conn, socketType string, ep *endpoint) (link, error) {
+	l, err := sb.addConn(c, socketType, ep)
+	if err != nil {
+		sb.emit(SocketEvent{Type: EventDisconnected, Endpoint: c.RemoteAddr().String(), Err: err})
 		c.Close()
 	}
+	return l, err
 }
 
 // connect dials endpoint, runs the ZMTP handshake, and adds the resulting
@@ -296,6 +304,8 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 	c, err := sb.dial(ctx, endpoint, socketType)
 	if sb.closed() {
 		if err == nil {
+			// The handshake was reported, so the end has to be too.
+			sb.emit(SocketEvent{Type: EventClosed, Endpoint: c.RemoteAddr().String()})
 			c.Close()
 		}
 		return ErrClosed
@@ -304,9 +314,8 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 		return err
 	}
 	ep := sb.newEndpoint(endpoint, socketType)
-	l, err := sb.addConn(c, socketType, ep)
+	l, err := sb.admit(c, socketType, ep)
 	if err != nil {
-		c.Close()
 		return err
 	}
 	if ep != nil {
@@ -328,6 +337,7 @@ func (sb *socketBase) dial(ctx context.Context, endpoint, socketType string) (*c
 
 	mech, err := sb.cfg.clientMechFactory(socketType)
 	if err != nil {
+		sb.emit(SocketEvent{Type: EventHandshakeFailed, Endpoint: endpoint, Err: err})
 		raw.Close()
 		return nil, err
 	}

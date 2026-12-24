@@ -306,7 +306,11 @@ func runHandshakeLoop(ctx context.Context, raw net.Conn, fw *wire.FrameWriter, m
 		if err != nil {
 			// A mechanism that refuses the peer says so in out, with a bare
 			// status code, which is what peers such as libzmq look for. The
-			// error itself is for our side only.
+			// error itself is for our side only. A temporary ZAP failure says
+			// nothing: the peer is to try again.
+			if errors.Is(err, security.ErrZAPTemporary) {
+				return fmt.Errorf("%w: mech.Receive: %v", ErrHandshakeFail, err)
+			}
 			reason, perr := errorReason(out)
 			if perr != nil {
 				reason = reasonFailed

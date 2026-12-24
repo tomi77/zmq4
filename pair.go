@@ -43,7 +43,7 @@ func (s *PAIR) exclusivePeer(c *conn.Conn, ep *endpoint) (link, error) {
 		// writeLoop), proactively evict it so a reconnecting peer can take over
 		// without waiting for the readLoop's deferred ps.remove to be scheduled.
 		if dead != nil && dead.inChClosed.Load() {
-			s.base.pipes.retire(dead)
+			s.base.pipes.evict(dead)
 		} else {
 			return link{}, ErrPairAlreadyConnected
 		}

@@ -413,6 +413,10 @@ func WithZAPDomain(r *zmqzap.Router, domain string) Option {
 //
 //	for ev := range ch { … }
 //
+// Endpoint is the address given to Bind or Connect in the events of binding and
+// of dialling, and the address of the peer or of the connection in the events of
+// an accepted connection, EventDisconnected and EventClosed.
+//
 // The caller owns ch and must not close it. Events are dropped without blocking
 // when ch is full; use a buffered channel sized to the expected burst. A nil ch
 // is a no-op.

@@ -178,11 +178,7 @@ func (sb *socketBase) redial(ep *endpoint) (link, error) {
 	if err != nil {
 		return link{}, err
 	}
-	l, err := sb.addConn(c, ep.socketType, ep)
-	if err != nil {
-		c.Close()
-	}
-	return l, err
+	return sb.admit(c, ep.socketType, ep)
 }
 
 // takeOver hands p what the endpoint kept from its previous connection, and
