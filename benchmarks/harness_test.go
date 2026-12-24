@@ -101,16 +101,18 @@ func benchThroughput(b *testing.B, sender, receiver Socket, msgSize int) {
 			b.Fatal(err)
 		}
 	}
+	// The clock runs until the last message has arrived: without this the
+	// messages still queued when Send returns would be free.
+	err := <-errCh
 	b.StopTimer()
-	if err := <-errCh; err != nil {
+	if err != nil {
 		b.Fatal(err)
 	}
 }
 
-// benchPubSubThroughput is like benchThroughput but tolerates dropped messages.
-// PUB sockets use a drop policy on full send queues, so the subscriber may
-// receive fewer than b.N messages. The function drains whatever arrives within
-// a brief settling window after the sender finishes, then stops.
+// benchPubSubThroughput is like benchThroughput but tolerates dropped messages:
+// PUB drops on a full send queue. ns/op and MB/s describe the Send side only,
+// so the delivery side is reported separately, as delivered/s and drop%.
 func benchPubSubThroughput(b *testing.B, pub, sub Socket, msgSize int) {
 	b.Helper()
 	msg := make([]byte, msgSize)
@@ -120,16 +122,21 @@ func benchPubSubThroughput(b *testing.B, pub, sub Socket, msgSize int) {
 	b.SetBytes(int64(msgSize))
 	b.ReportAllocs()
 
+	var received, last atomic.Int64
+	var stop atomic.Bool
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
 		for {
-			if _, err := sub.Recv(); err != nil {
+			if _, err := sub.Recv(); err != nil || stop.Load() {
 				return
 			}
+			received.Add(1)
+			last.Store(time.Now().UnixNano())
 		}
 	}()
 
+	start := time.Now()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if err := pub.Send(msg); err != nil {
@@ -137,12 +144,33 @@ func benchPubSubThroughput(b *testing.B, pub, sub Socket, msgSize int) {
 		}
 	}
 	b.StopTimer()
-	// Close the pub socket so the sub side gets an error and the goroutine exits.
-	// The caller's cleanup will also close the sub.
-	_ = pub.Close()
-	select {
-	case <-doneCh:
-	case <-time.After(2 * time.Second):
+
+	// Wait for the queues to drain: done when nothing has arrived for 50 ms.
+	for seen := int64(-1); received.Load() != seen; {
+		seen = received.Load()
+		time.Sleep(50 * time.Millisecond)
+	}
+	n := received.Load()
+	if n > 0 {
+		b.ReportMetric(float64(n)/time.Duration(last.Load()-start.UnixNano()).Seconds(), "delivered/s")
+	}
+	b.ReportMetric(100*float64(int64(b.N)-n)/float64(b.N), "drop%")
+
+	// Wake the receiver with more messages and let it leave on its own: not
+	// every library allows a Close under a running Recv.
+	stop.Store(true)
+	for timeout := time.After(2 * time.Second); ; {
+		if err := pub.Send(msg); err != nil {
+			b.Fatal(err)
+		}
+		select {
+		case <-doneCh:
+			return
+		case <-timeout:
+			b.Log("the receiver did not stop")
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -158,20 +186,25 @@ func benchRoundTrip(b *testing.B, req, rep Socket, msgSize int) {
 	b.ReportAllocs()
 
 	// Rep echo-goroutine
+	var stop atomic.Bool
+	doneCh := make(chan struct{})
 	go func() {
+		defer close(doneCh)
 		for {
 			data, err := rep.Recv()
 			if err != nil {
 				return
 			}
-			if err := rep.Send(data); err != nil {
+			// Read before replying: stop is set only after the reply to the
+			// last timed request has arrived.
+			last := stop.Load()
+			if err := rep.Send(data); err != nil || last {
 				return
 			}
 		}
 	}()
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	roundTrip := func() {
 		if err := req.Send(msg); err != nil {
 			b.Fatal(err)
 		}
@@ -179,6 +212,18 @@ func benchRoundTrip(b *testing.B, req, rep Socket, msgSize int) {
 			b.Fatal(err)
 		}
 	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		roundTrip()
+	}
+	b.StopTimer()
+
+	// One more round trip lets the echo goroutine leave Recv before cleanup:
+	// libzmq aborts when a socket is closed under a running Recv.
+	stop.Store(true)
+	roundTrip()
+	<-doneCh
 }
 
 // waitReady daje czas na propagację połączenia/subskrypcji.
