@@ -38,6 +38,8 @@ jobs:
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@latest
           staticcheck ./...
+          # The stress harness is run by hand (go test -tags stress), but has to build.
+          staticcheck -tags stress .
 
       - name: go test (race)
         run: go test -race -count=1 ./...

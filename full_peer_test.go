@@ -3,6 +3,7 @@ package zmq4_test
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,17 +43,35 @@ func connectPeers(t *testing.T, transport string, open func() receiver, connect 
 	return peers
 }
 
-// drain receives until nothing has arrived for a while.
-func drain(p receiver) int {
-	for n := 0; ; n++ {
+// drain receives until the sender has finished and nothing more arrives, and
+// returns how much that was. A pause of the sender does not end it.
+func drain(p receiver, sent <-chan struct{}) int {
+	for n := 0; ; {
+		finished := false
+		select {
+		case <-sent:
+			finished = true
+		default:
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		_, err := p.Recv(ctx)
 		cancel()
-		if err != nil {
+		switch {
+		case err == nil:
+			n++
+		case finished:
 			return n
 		}
 	}
 }
+
+// sentAll is for drain where nothing tells it that the sender has finished: it
+// stops at the first quiet 200 ms.
+var sentAll = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
 
 // bulky fills the buffers of a transport after a few messages.
 var bulky = zmq4.NewMsg(make([]byte, 64<<10))
@@ -81,7 +100,10 @@ func TestSendSkipsFullPeer(t *testing.T) {
 					peers := connectPeers(t, transport, kind.peer, s.Connect)
 					const total = 300
 					got := make(chan int)
-					go func() { got <- drain(peers[1]) }()
+					sent := make(chan struct{})
+					finish := sync.OnceFunc(func() { close(sent) })
+					defer finish()
+					go func() { got <- drain(peers[1], sent) }()
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					for i := range total {
@@ -91,6 +113,7 @@ func TestSendSkipsFullPeer(t *testing.T) {
 						// Leave the reading peer time, so that only the other fills.
 						time.Sleep(200 * time.Microsecond)
 					}
+					finish()
 					// The stalled peer takes what its buffers hold.
 					if n := <-got; n < total*2/3 {
 						t.Fatalf("the reading peer got %d of %d", n, total)
@@ -124,7 +147,7 @@ func TestSendResumesWhenAnyPeerHasRoom(t *testing.T) {
 				sent := make(chan error, 1)
 				go func() { sent <- push.Send(ctx, bulky) }()
 				time.Sleep(50 * time.Millisecond)
-				go drain(peers[reader])
+				go drain(peers[reader], sentAll)
 				if err := <-sent; err != nil {
 					t.Fatalf("Send stayed blocked while a peer was reading: %v", err)
 				}
@@ -226,7 +249,7 @@ func TestBlockedSendSurvivesPeerLoss(t *testing.T) {
 				sent := blockedSend(t, push)
 				peers[gone].Close()
 				time.Sleep(100 * time.Millisecond)
-				go drain(peers[1-gone])
+				go drain(peers[1-gone], sentAll)
 				if err := <-sent; err != nil {
 					t.Fatalf("Send stayed blocked: %v", err)
 				}
