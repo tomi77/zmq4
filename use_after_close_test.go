@@ -118,11 +118,9 @@ func TestCloseRacingConnectAndBind(t *testing.T) {
 				s.Close()
 			},
 		} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				f()
-			}()
+			})
 		}
 		wg.Wait()
 	}

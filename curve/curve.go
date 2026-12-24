@@ -28,14 +28,6 @@ type (
 	// prints it as [REDACTED], but not from an unexported field of a struct:
 	// keep a *SecretKey there.
 	SecretKey = curve.SecretKey
-	// ClientOptions configures the connecting side. OurSecretKey is referenced,
-	// not copied, and used at every handshake, reconnects included. A non-nil
-	// Rand is read under a lock belonging to one zmq4.WithCURVE option; do not
-	// share a reader that is unsafe for concurrent use between options.
-	ClientOptions = curve.ClientOptions
-	// ServerOptions configures the binding side. OurSecretKey and Rand are
-	// used as in ClientOptions.
-	ServerOptions = curve.ServerOptions
 	// Authorizer decides whether a client key may connect; a non-nil error
 	// rejects it.
 	Authorizer = curve.Authorizer
@@ -44,6 +36,35 @@ type (
 	// MetadataProperty is one name/value pair of Metadata.
 	MetadataProperty = wire.MetadataProperty
 )
+
+// ClientOptions configures the connecting side.
+type ClientOptions struct {
+	// ServerKey is the long-term public key of the server. Required.
+	ServerKey PublicKey
+	// OurPublicKey is the long-term public key of this client. Required.
+	OurPublicKey PublicKey
+	// OurSecretKey is the matching secret key. Required. It is referenced, not
+	// copied, and used at every handshake, reconnects included.
+	OurSecretKey *SecretKey
+	// Rand supplies entropy; nil stands for crypto/rand.Reader. It is read
+	// under a lock belonging to one zmq4.WithCURVE option, so do not share a
+	// reader that is unsafe for concurrent use between options.
+	Rand io.Reader
+}
+
+// ServerOptions configures the binding side.
+type ServerOptions struct {
+	// OurPublicKey is the long-term public key of the server. Required.
+	OurPublicKey PublicKey
+	// OurSecretKey is the matching secret key. Required. It is used as
+	// described in ClientOptions.
+	OurSecretKey *SecretKey
+	// Authorizer decides which clients may connect. Without one every client is
+	// rejected, unless zmq4.WithZAPDomain decides.
+	Authorizer Authorizer
+	// Rand is used as described in ClientOptions.
+	Rand io.Reader
+}
 
 // GenerateKeyPair returns a new long-term key pair read from r, or from
 // crypto/rand.Reader if r is nil.

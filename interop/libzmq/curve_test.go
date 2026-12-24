@@ -11,7 +11,7 @@ import (
 
 	pz "github.com/pebbe/zmq4"
 	"github.com/tomi77/zmq4"
-	"github.com/tomi77/zmq4/internal/security/curve"
+	"github.com/tomi77/zmq4/curve"
 	"github.com/tomi77/zmq4/internal/wire"
 )
 

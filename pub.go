@@ -352,11 +352,9 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 	}
 	pp.wg.Add(2)
 	ps.add(pp)
-	sb.pipes.readers.Add(1)
-	go func() {
-		defer sb.pipes.readers.Done()
+	sb.pipes.readers.Go(func() {
 		pp.subReader(ps)
-	}()
+	})
 	go pp.writer(sb.closeCh, sb.abortCh)
 	return link{ended: pp.done, writerDone: pp.writerDone}, nil
 }

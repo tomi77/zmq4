@@ -71,7 +71,9 @@ func (s *PAIR) Connect(ctx context.Context, endpoint string) error {
 	return s.base.connect(ctx, endpoint, "PAIR")
 }
 
-// Send waits for the peer to be connected, then sends msg.
+// Send queues msg for the peer, waiting until there is one and it has room, or
+// ctx is done. A connection that is being re-established still takes messages,
+// see [WithReconnect], so a nil error does not mean that the peer got msg.
 // Returns ErrClosed after Close.
 func (s *PAIR) Send(ctx context.Context, msg Message) error {
 	_, err := s.base.sendToAny(ctx, pipeMsg{body: msg}, nil)

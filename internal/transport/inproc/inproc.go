@@ -14,7 +14,7 @@ import (
 // inproc transport. Both halves of a pair carry the same ID so that
 // socketBase.addConn can link the two corresponding pipe structs for the
 // inproc data fast-path (optimization C).
-var pairIDCounter uint64
+var pairIDCounter atomic.Uint64
 
 // A Party carries the messages of one end of a connection, if that end wants
 // them to bypass the byte stream. All three methods are called with the
@@ -96,7 +96,7 @@ func (i *inprocNetConn) Close() error {
 
 // newPair allocates a fresh net.Pipe and wraps both ends with a shared pairID.
 func newPair() (server, client net.Conn) {
-	id := atomic.AddUint64(&pairIDCounter, 1)
+	id := pairIDCounter.Add(1)
 	a, b := net.Pipe()
 	m := &meeting{}
 	return &inprocNetConn{Conn: a, pairID: id, meeting: m, side: 0},

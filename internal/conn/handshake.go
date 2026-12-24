@@ -167,7 +167,16 @@ func greetingExchange(raw net.Conn, role greetingRole, mech nameAware) (<-chan s
 	if err != nil {
 		return nil, err
 	}
+	// The peer learns the reason from this side's greeting, so it has to be out
+	// before the caller closes the connection. The handshake deadline bounds the
+	// wait.
+	flush := func() {
+		if greetingDone != nil {
+			<-greetingDone
+		}
+	}
 	if peerG.Mechanism != mech.Name() {
+		flush()
 		return nil, errMechMismatch(mech.Name(), peerG.Mechanism)
 	}
 	// Asymmetric mechanisms: two declared servers cannot talk. A zero bit
@@ -175,6 +184,7 @@ func greetingExchange(raw net.Conn, role greetingRole, mech nameAware) (<-chan s
 	// PLAIN/CURVE server, so it must not be read as "peer is a client". Two
 	// real clients are caught by the mechanism state machine instead.
 	if mech.Name() != "NULL" && role.asServer() && peerG.AsServer {
+		flush()
 		return nil, errRoleConflict(role.asServer(), peerG.AsServer)
 	}
 
@@ -212,7 +222,7 @@ func errorReason(cmd *wire.Command) (string, error) {
 
 // ErrPeerRefused matches the error of a handshake that the peer ended with an
 // ERROR. RFC 37 has a client not connect again with the same credentials.
-var ErrPeerRefused = errors.New("conn: refused by the peer")
+var ErrPeerRefused = errors.New("zmq4: refused by the peer")
 
 type peerRefused struct{ error }
 
