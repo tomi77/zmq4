@@ -53,6 +53,17 @@
 // A Send waiting for room in a full queue returns when its context is done.
 // After that a [REP] still owes the reply: call Send again.
 //
+// With a ctx that is already done, Send does not wait at all, like
+// ZMQ_DONTWAIT in libzmq: it queues the message if there is room and returns
+// ctx.Err() if not. PUB and XPUB never wait and do not look at ctx, a send queue
+// with the [Drop] policy drops instead, and ROUTER returns [ErrNoRoute] for an
+// identity it does not know.
+//
+// Recv does not wait either, but it is no such thing: with a message queued it
+// may return it or ctx.Err(), at random. The message is not lost. To receive
+// only what is there, ask a [Poller] with a timeout of 0 and then call Recv; give
+// that Recv a deadline if other goroutines receive from the socket as well.
+//
 // Subscribe and Unsubscribe only queue the change for each peer, so they can
 // return before it is sent. They wait, without a context, while a queue is full.
 //

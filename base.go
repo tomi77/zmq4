@@ -89,6 +89,8 @@ type socketBase struct {
 	closeMu     sync.Mutex
 	listeners   []net.Listener
 	listenersMu sync.Mutex
+	// boundTo is what LastEndpoint returns; guarded by listenersMu.
+	boundTo string
 
 	// dialling says that a PAIR is dialling a peer it has not reached yet.
 	dialling atomic.Bool
@@ -171,10 +173,16 @@ func (sb *socketBase) bind(ctx context.Context, endpoint, socketType string) err
 		sb.emit(SocketEvent{Type: EventBindFailed, Endpoint: endpoint, Err: err})
 		return err
 	}
-	sb.emit(SocketEvent{Type: EventListening, Endpoint: endpoint})
+	bound := endpoint
+	if scheme, _, _ := transport.ParseEndpoint(endpoint); scheme == "tcp" {
+		bound = "tcp://" + ln.Addr().String() // the port that "*" or 0 stood for
+	}
 	sb.listenersMu.Lock()
 	sb.listeners = append(sb.listeners, ln)
+	sb.boundTo = bound
 	sb.listenersMu.Unlock()
+	// Last, so that whoever hears of the listener can ask for its endpoint.
+	sb.emit(SocketEvent{Type: EventListening, Endpoint: endpoint})
 	sb.wg.Add(1)
 	go sb.acceptLoop(ln, socketType)
 	return nil

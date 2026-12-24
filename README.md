@@ -36,6 +36,14 @@ stops the clients it refuses.
 background with the same delays; what is sent meanwhile is queued, unless the
 socket has `WithImmediate()`.
 
+`LastEndpoint()` returns the endpoint of the last `Bind`, with the port that
+`tcp://127.0.0.1:*` was given.
+
+`Send` with a context that is already done does not wait: it queues the message
+if there is room and returns `ctx.Err()` if not. `Recv` with one may return
+`ctx.Err()` although a message is queued; to receive without waiting, use a
+`Poller` with a timeout of 0 first.
+
 `Bind` on an `ipc` path replaces a socket file that nobody listens on.
 
 `WithHeartbeat(interval, timeout)` sends `PING` and drops a peer that has gone
