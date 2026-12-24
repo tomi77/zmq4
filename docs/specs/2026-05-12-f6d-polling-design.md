@@ -251,6 +251,9 @@ the `currentAdded()` case for every entry, reading it before `all()`, and runs
 Phase 1 after building the cases and before `reflect.Select`, because a new
 idle pipe never signals `outReady`.
 
+**Amendment (2026-12-24):** `REP` is not ready for `POLLIN` while it owes a
+reply, whatever is queued.
+
 **`closeCh` count:** one `reflect.SelectCase` per registered socket entry, each
 using that socket's own `sb.closeCh`. If any one socket closes, `ErrClosed` is
 returned immediately.

@@ -7,10 +7,14 @@ package fixture
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -83,13 +87,25 @@ type CurveParams struct {
 type Peer struct {
 	ResolvedEndpoint string
 
-	cmd *exec.Cmd
+	cmd       *exec.Cmd
+	container string
 
-	stdoutBuf *strings.Builder
-	stdoutMu  sync.Mutex
+	outMu     sync.Mutex
+	stdoutBuf strings.Builder
+	stderrBuf strings.Builder
 
-	waitOnce sync.Once
-	waitErr  error
+	done    chan struct{} // closed when the bridge has exited
+	waitErr error         // valid once done is closed
+}
+
+// skip skips the test, or fails it if ZMQ4_INTEROP_REQUIRED is set: in CI a
+// skipped suite would look like a passing one.
+func skip(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("ZMQ4_INTEROP_REQUIRED") != "" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
 }
 
 // Start launches the libzmq bridge container with spec piped to stdin.
@@ -105,7 +121,7 @@ func Start(t *testing.T, spec Spec) *Peer {
 	t.Helper()
 
 	if runtime.GOOS != "linux" {
-		t.Skipf("interop fixture requires Linux (--network=host + host bind-mount for ipc); GOOS=%s", runtime.GOOS)
+		skip(t, "interop fixture requires Linux (--network=host + host bind-mount for ipc); GOOS=%s", runtime.GOOS)
 	}
 
 	cfg := map[string]any{
@@ -122,14 +138,23 @@ func Start(t *testing.T, spec Spec) *Peer {
 		t.Fatalf("marshal spec: %v", err)
 	}
 
-	dockerArgs := []string{"run", "--rm", "-i", "--network=host"}
+	image, err := bridgeImage()
+	if err != nil {
+		t.Fatalf("bridge image: %v", err)
+	}
+	container := "zmq4-interop-" + strings.ToLower(rand.Text())
+
+	// The user is ours, so that each side may connect to the ipc socket the
+	// other one created.
+	dockerArgs := []string{"run", "--rm", "-i", "--network=host", "--name", container,
+		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())}
 	if spec.IPCBindMountHost != "" {
 		// Bind-mount the UDS directory so both bridge (in container)
 		// and our F4 side (on host) see the same socket file.
 		dockerArgs = append(dockerArgs,
 			"-v", fmt.Sprintf("%s:%s", spec.IPCBindMountHost, spec.IPCBindMountHost))
 	}
-	dockerArgs = append(dockerArgs, "zmq4-interop-bridge:latest")
+	dockerArgs = append(dockerArgs, image)
 
 	cmd := exec.Command("docker", dockerArgs...)
 	cmd.Stdin = strings.NewReader(string(cfgJSON) + "\n")
@@ -144,22 +169,24 @@ func Start(t *testing.T, spec Spec) *Peer {
 	}
 
 	if err := cmd.Start(); err != nil {
-		t.Skipf("docker not available: %v", err) // skip rather than fail when Docker is missing.
+		skip(t, "docker not available: %v", err) // skip rather than fail when Docker is missing.
 	}
 
-	p := &Peer{cmd: cmd, stdoutBuf: &strings.Builder{}}
+	p := &Peer{cmd: cmd, container: container, done: make(chan struct{})}
+	t.Cleanup(p.Stop)
 
 	// Read stdout in a goroutine; capture all lines for diagnostics
 	// and signal once we see READY.
 	readyCh := make(chan string, 1)
-	go func() {
+	var readers sync.WaitGroup
+	readers.Go(func() {
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
-			p.stdoutMu.Lock()
+			p.outMu.Lock()
 			p.stdoutBuf.WriteString(line)
 			p.stdoutBuf.WriteString("\n")
-			p.stdoutMu.Unlock()
+			p.outMu.Unlock()
 			if strings.HasPrefix(line, "READY ") {
 				select {
 				case readyCh <- strings.TrimPrefix(line, "READY "):
@@ -167,68 +194,77 @@ func Start(t *testing.T, spec Spec) *Peer {
 				}
 			}
 		}
+	})
+	readers.Go(func() {
+		out, _ := io.ReadAll(stderr)
+		p.outMu.Lock()
+		p.stderrBuf.Write(out)
+		p.outMu.Unlock()
+	})
+	go func() {
+		readers.Wait() // exec.Cmd.Wait closes the pipes, so read them first
+		p.waitErr = cmd.Wait()
+		close(p.done)
 	}()
-	go func() { _, _ = io.Copy(io.Discard, stderr) }() // drain stderr; Wait() will surface via ExitError.
 
 	select {
 	case ep := <-readyCh:
 		p.ResolvedEndpoint = ep
+	case <-p.done:
+		select {
+		case ep := <-readyCh:
+			p.ResolvedEndpoint = ep
+		default:
+			t.Fatalf("libzmq bridge exited before READY: %v; %s", p.waitErr, p.output())
+		}
 	case <-time.After(15 * time.Second):
-		_ = cmd.Process.Kill()
-		p.stdoutMu.Lock()
-		out := p.stdoutBuf.String()
-		p.stdoutMu.Unlock()
-		t.Fatalf("libzmq bridge did not signal READY within 15 s; stdout: %s", out)
+		t.Fatalf("libzmq bridge did not signal READY within 15 s; %s", p.output())
 	}
-
-	t.Cleanup(func() { p.Stop() })
 	return p
 }
 
-// doWait calls cmd.Wait exactly once (sync.Once) and caches the result.
-// Prevents double-Wait when both Wait() and Stop() are called.
-func (p *Peer) doWait() error {
-	p.waitOnce.Do(func() { p.waitErr = p.cmd.Wait() })
-	return p.waitErr
+// output describes what the bridge has printed so far.
+func (p *Peer) output() string {
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
+	return fmt.Sprintf("stdout: %s; stderr: %s", p.stdoutBuf.String(), p.stderrBuf.String())
 }
 
-// Wait blocks until the bridge exits and returns its exit error (nil
-// on success). Tests that exercise scenarios call this after they
-// finish driving the F4 side, to verify the peer also saw clean
-// completion.
+// Done returns a channel that is closed when the bridge has exited.
+func (p *Peer) Done() <-chan struct{} { return p.done }
+
+// Wait blocks until the bridge exits and fails the test if it reported an
+// error. Tests that exercise scenarios call this after they finish driving
+// the F4 side, to verify the peer also saw clean completion.
 func (p *Peer) Wait(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- p.doWait() }()
 	select {
-	case err := <-done:
-		if err != nil {
-			p.stdoutMu.Lock()
-			out := p.stdoutBuf.String()
-			p.stdoutMu.Unlock()
-			t.Fatalf("libzmq bridge exited with error: %v; stdout: %s", err, out)
+	case <-p.done:
+		if p.waitErr != nil {
+			t.Fatalf("libzmq bridge exited with error: %v; %s", p.waitErr, p.output())
 		}
 	case <-time.After(timeout):
-		p.stdoutMu.Lock()
-		out := p.stdoutBuf.String()
-		p.stdoutMu.Unlock()
-		t.Fatalf("libzmq bridge did not exit within %v; stdout: %s", timeout, out)
+		t.Fatalf("libzmq bridge did not exit within %v; %s", timeout, p.output())
 	}
 }
 
-// Stop kills the bridge process if it is still running. Idempotent.
+// Stop removes the bridge container if it is still running. Idempotent.
 func (p *Peer) Stop() {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+	select {
+	case <-p.done:
 		return
+	default:
 	}
+	// Killing the docker client would leave its container running.
+	_ = exec.Command("docker", "rm", "-f", p.container).Run()
 	_ = p.cmd.Process.Kill()
-	_ = p.doWait()
+	<-p.done
 }
 
 // Stdout returns the accumulated stdout for diagnostics.
 func (p *Peer) Stdout() string {
-	p.stdoutMu.Lock()
-	defer p.stdoutMu.Unlock()
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
 	return p.stdoutBuf.String()
 }
 
@@ -238,25 +274,49 @@ func PairMetadata() (name, value []byte) {
 	return []byte("Socket-Type"), []byte("PAIR")
 }
 
+// interopDir is the directory with the Dockerfile and the bridge. It does not
+// depend on the working directory, which differs between the packages that use
+// this fixture.
+func interopDir() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(filepath.Dir(file))
+}
+
+// bridgeImage names the image after what it is built from, so that an image
+// left from before a change is not used.
+var bridgeImage = sync.OnceValues(func() (string, error) {
+	h := sha256.New()
+	for _, name := range []string{"Dockerfile", filepath.Join("bridge", "bridge.py")} {
+		b, err := os.ReadFile(filepath.Join(interopDir(), name))
+		if err != nil {
+			return "", err
+		}
+		h.Write(b)
+	}
+	return fmt.Sprintf("zmq4-interop-bridge:%x", h.Sum(nil)[:6]), nil
+})
+
 // EnsureDockerImage checks that the bridge image exists locally and
-// builds it if missing. Called by TestInteropHappyPath before the
-// matrix runs.
+// builds it if missing.
 func EnsureDockerImage(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
-		t.Skipf("interop fixture requires Linux; GOOS=%s", runtime.GOOS)
+		skip(t, "interop fixture requires Linux; GOOS=%s", runtime.GOOS)
 	}
-	out, err := exec.Command("docker", "image", "inspect", "zmq4-interop-bridge:latest").CombinedOutput()
-	if err == nil {
+	image, err := bridgeImage()
+	if err != nil {
+		t.Fatalf("bridge image: %v", err)
+	}
+	if exec.Command("docker", "image", "inspect", image).Run() == nil {
 		return
 	}
-	t.Logf("zmq4-interop-bridge:latest not present (%s); building", strings.TrimSpace(string(out)))
-	build := exec.Command("docker", "build",
-		"-t", "zmq4-interop-bridge:latest",
-		"-f", "Dockerfile",
-		"bridge")
-	out, err = build.CombinedOutput()
+	t.Logf("%s not present; building", image)
+	dir := interopDir()
+	out, err := exec.Command("docker", "build",
+		"-t", image,
+		"-f", filepath.Join(dir, "Dockerfile"),
+		filepath.Join(dir, "bridge")).CombinedOutput()
 	if err != nil {
-		t.Skipf("cannot build interop image: %v\n%s", err, out)
+		skip(t, "cannot build interop image: %v\n%s", err, out)
 	}
 }

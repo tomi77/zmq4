@@ -47,15 +47,17 @@ func (s *XSUB) Unsubscribe(topic string) error {
 	return s.base.changeSubscription(s.state, opCancel, topic, s.state.remove)
 }
 
-// Send forwards a raw subscription frame upstream to all connected peers.
-// msg[0][0] must be 0x01 (subscribe) or 0x00 (unsubscribe). Used for proxy
-// forwarding of frames received from XPUB.Recv.
+// Send forwards msg upstream to all connected peers. A message whose first
+// frame starts with 0x01 is a subscription and one with 0x00 a cancel, as
+// XPUB.Recv returns them to a proxy; either has to be that single frame, or
+// Send returns [ErrSubscriptionFrames] and sends nothing. Any other message is
+// passed on with all its frames and counts as neither.
 //
 // Subscriptions sent this way are counted like those of Subscribe, and are
 // sent again after a reconnect. A cancel is forwarded only once it has matched
 // every subscribe to its topic, and never without a subscribe.
 //
-// The frame is queued for every peer or for none. While one peer's queue is
+// The message is queued for every peer or for none. While one peer's queue is
 // full, Send waits, whatever [WithSndHWMPolicy] says, and so it does while
 // another change to the subscriptions is waiting. If ctx ends first, Send
 // returns ctx.Err() and nothing has changed.
@@ -68,6 +70,9 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	if len(msg) == 0 {
 		return nil
 	}
+	if len(msg) > 1 && len(msg[0]) > 0 && (msg[0][0] == opSubscribe || msg[0][0] == opCancel) {
+		return ErrSubscriptionFrames
+	}
 	switch s.state.acquire(s.base.closeCh, ctx.Done()) {
 	case sendRefused:
 		return ErrClosed
@@ -76,8 +81,9 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 	}
 	defer s.state.release()
 
-	body := append([]byte(nil), msg[0]...) // copy caller's frame
-	var op byte = 0xFF                     // neither: forwarded and not recorded
+	frames := msg.Clone() // the caller may reuse its buffers
+	body := frames[0]
+	var op byte = 0xFF // neither: forwarded and not recorded
 	if len(body) > 0 {
 		op = body[0]
 	}
@@ -128,7 +134,7 @@ func (s *XSUB) Send(ctx context.Context, msg Message) error {
 		}
 	}
 
-	pm := pipeMsg{body: Message{body}}
+	pm := pipeMsg{body: frames}
 	for _, p := range pipes {
 		if p.trySend(pm, s.base.closeCh) == sendRefused {
 			return ErrClosed

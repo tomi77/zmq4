@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/wire"
@@ -19,9 +20,10 @@ type pubPipe struct {
 	*topicFilter // what the peer subscribed to on this connection
 
 	// inherited is what it had subscribed to on the connection before, which
-	// counts until this one ends; nil if there was none. heard says that this
+	// counts until expiry empties it; nil if there was none. heard says that this
 	// connection has subscribed to anything, and only subReader uses it.
 	inherited *topicFilter
+	expiry    *time.Timer // empties inherited; nil if there is none
 	heard     bool
 	// handOver leaves a filter for the next connection.
 	handOver func(*topicFilter)
@@ -95,6 +97,9 @@ func (pp *pubPipe) subReader(ps *pubPipeSet) {
 			pp.onDisconnect(addr)
 		}
 		pp.cancelAll()
+		if pp.expiry != nil {
+			pp.expiry.Stop()
+		}
 		if pp.retain {
 			// A peer that has subscribed has said what it wants. One that has
 			// not leaves what there was before.
@@ -296,6 +301,8 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 			// Until the peer has repeated its subscriptions, its messages would
 			// be lost without the ones it had.
 			pp.outCh, pp.inherited = ep.pubOut, ep.pubFilter
+			// A peer that has not asked again by now does not want it.
+			pp.expiry = time.AfterFunc(sb.cfg.handshakeTimeout, pp.inherited.clear)
 		default:
 			ep.pubOut, ep.pubFilter = pp.outCh, pp.topicFilter
 		}
@@ -332,6 +339,15 @@ func (ps *pubPipeSet) remove(pp *pubPipe) {
 	}
 }
 
+// forget removes what is left of the connection to ep.
+func (ps *pubPipeSet) forget(ep *endpoint) {
+	for _, pp := range ps.all() {
+		if pp.ep == ep {
+			ps.remove(pp)
+		}
+	}
+}
+
 func (ps *pubPipeSet) all() []*pubPipe {
 	return *ps.pipesPtr.Load()
 }
@@ -356,6 +372,7 @@ func NewPUB(opts ...Option) *PUB {
 		return s.base.addPublisherPeer(c, ep, s.pubPipes, nil)
 	}
 	s.base.closeFn = func() { s.base.closePublisherPipes(s.pubPipes) }
+	s.base.forget = s.pubPipes.forget
 	return s
 }
 

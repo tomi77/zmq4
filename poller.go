@@ -132,12 +132,24 @@ func (sb *socketBase) closed() bool {
 	}
 }
 
+// queuedInbound reports whether something received is waiting for Recv.
+func (sb *socketBase) queuedInbound() bool {
+	if sb.pipes.departedReadable() || len(sb.inbox) > 0 {
+		return true
+	}
+	for _, pp := range sb.pipes.all() {
+		if len(pp.inCh) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // phase1 does a non-blocking scan across all registered entries.
 // Returns all sockets that satisfy their event mask right now.
 func phase1(items []pollEntry) []Event {
 	var ready []Event
 	for _, item := range items {
-		pipes := item.base.pipes.all()
 		var got Events
 		if item.events&POLLIN != 0 && item.base.replyPipe != nil {
 			if pp := item.base.replyPipe(); pp != nil && !item.base.closed() && (len(pp.inCh) > 0 || pp.inChClosed.Load()) {
@@ -147,16 +159,8 @@ func phase1(items []pollEntry) []Event {
 			if item.base.readable() {
 				got |= POLLIN
 			}
-		} else if item.events&POLLIN != 0 {
-			if item.base.pipes.departedReadable() || len(item.base.inbox) > 0 {
-				got |= POLLIN
-			}
-			for _, pp := range pipes {
-				if len(pp.inCh) > 0 {
-					got |= POLLIN
-					break
-				}
-			}
+		} else if item.events&POLLIN != 0 && item.base.queuedInbound() {
+			got |= POLLIN
 		}
 		if item.events&POLLOUT != 0 {
 			if item.base.neverBlocks && !item.base.closed() {

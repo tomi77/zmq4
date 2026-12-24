@@ -321,6 +321,11 @@ window documented; closing it cleanly requires a `bind`-into-private-tempdir
 The package does not attempt stale-socket cleanup; rebind on a stale ipc file
 returns wrapped `EADDRINUSE`. See §9 Open Question 1.
 
+**Amendment (2026-12-24).** `Listen` now replaces a socket file that nobody
+listens on: after `EADDRINUSE`, if the path is a socket and refuses two
+connections 100 ms apart, it is removed and bound again. Other files and live
+listeners still give `EADDRINUSE`. This closes §9.1.
+
 ### 5.4 inproc (`internal/transport/inproc`)
 
 Process-global registry holding bound listeners and dialers waiting for a

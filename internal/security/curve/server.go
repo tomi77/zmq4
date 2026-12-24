@@ -2,6 +2,7 @@ package curve
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 
@@ -57,6 +58,8 @@ type ServerState struct {
 
 	sendNonce uint64 // covers READY and every MESSAGE
 	recvNonce uint64
+	// helloNonce is the short nonce of the client's HELLO.
+	helloNonce uint64
 
 	helloProcessed, done, failed, closed bool
 
@@ -173,6 +176,17 @@ func (s *ServerState) handleInitiate(cmd wire.Command) (*wire.Command, bool, err
 		s.failed = true
 		return nil, false, perr
 	}
+	// The nonce counts on from HELLO, and that of each MESSAGE from here.
+	nonce := binary.BigEndian.Uint64(cmd.Data[96:])
+	if nonce <= s.helloNonce {
+		s.failed = true
+		return nil, false, fmt.Errorf("%w: INITIATE=%d HELLO=%d", ErrNonceReused, nonce, s.helloNonce)
+	}
+	s.recvNonce = nonce
+	if !canonical(peerLongPub) {
+		s.failed = true
+		return nil, false, fmt.Errorf("%w: client key not in canonical form", ErrMalformedInitiate)
+	}
 	// Open cookie under cookieKey. The inner (C', s') MUST match the
 	// values we recorded in handleHello.
 	ckC1, ckSPrimeSec, cErr := openCookie(ck, &s.cookieKey)
@@ -280,6 +294,7 @@ func (s *ServerState) handleHello(cmd wire.Command) (*wire.Command, bool, error)
 		return nil, false, perr
 	}
 	s.peerTransPub = peerTransPub
+	s.helloNonce = binary.BigEndian.Uint64(cmd.Data[2+72+32:])
 	s.handshakeShared = openShared
 	s.afterReady = precompute(peerTransPub, &s.transSec) // s' × C'
 

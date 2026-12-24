@@ -23,13 +23,18 @@ import (
 type (
 	// PublicKey is a Curve25519 public key.
 	PublicKey = curve.PublicKey
-	// SecretKey is a Curve25519 secret key. Call Zero when done with it. fmt
+	// SecretKey is a Curve25519 secret key. Call Zero when done with it, which
+	// for a key given to a socket is after the socket is closed. fmt
 	// prints it as [REDACTED], but not from an unexported field of a struct:
 	// keep a *SecretKey there.
 	SecretKey = curve.SecretKey
-	// ClientOptions configures the connecting side.
+	// ClientOptions configures the connecting side. OurSecretKey is referenced,
+	// not copied, and used at every handshake, reconnects included. A non-nil
+	// Rand is read under a lock belonging to one zmq4.WithCURVE option; do not
+	// share a reader that is unsafe for concurrent use between options.
 	ClientOptions = curve.ClientOptions
-	// ServerOptions configures the binding side.
+	// ServerOptions configures the binding side. OurSecretKey and Rand are
+	// used as in ClientOptions.
 	ServerOptions = curve.ServerOptions
 	// Authorizer decides whether a client key may connect; a non-nil error
 	// rejects it.

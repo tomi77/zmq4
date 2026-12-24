@@ -2,6 +2,7 @@ package curve
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 
@@ -32,7 +33,8 @@ type ClientOptions struct {
 
 	// Rand supplies entropy for the transient keypair, vouch nonce, and
 	// MESSAGE nonce randomization. Pass nil to use crypto/rand.Reader.
-	// Tests may inject a deterministic source for byte-exact vector
+	// States that share a reader read it concurrently; the zmq4 options
+	// serialise the reads of one option. Tests may inject a deterministic source for byte-exact vector
 	// tests.
 	Rand io.Reader
 }
@@ -181,6 +183,10 @@ func (c *ClientState) Receive(cmd wire.Command) (out *wire.Command, done bool, e
 
 func (c *ClientState) handleReady(cmd wire.Command) (*wire.Command, bool, error) {
 	md, perr := parseReady(cmd, c.afterReady)
+	if perr == nil {
+		// The server's MESSAGE nonces count on from the one of READY.
+		c.recvNonce = binary.BigEndian.Uint64(cmd.Data)
+	}
 	if perr != nil {
 		c.failed = true
 		return nil, false, perr

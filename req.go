@@ -75,7 +75,7 @@ func (s *REQ) Send(ctx context.Context, msg Message) error {
 	// a package-level read-only slice so no allocation is needed here.
 	// Anything already queued on the chosen pipe cannot answer this request
 	// (e.g. a second reply to the previous one), so it is discarded.
-	p, err := s.base.sendToAny(ctx, pipeMsg{prefix: reqDelimiter, body: msg}, discardQueued)
+	p, err := s.base.sendToAny(ctx, pipeMsg{prefix: reqDelimiter, body: atLeastOnePart(msg)}, discardQueued)
 	if err != nil {
 		s.mu.Lock()
 		s.sent = false

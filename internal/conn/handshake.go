@@ -123,7 +123,8 @@ type nameAware interface {
 func greetingExchange(raw net.Conn, role greetingRole, mech nameAware) (<-chan struct{}, error) {
 	ourGreeting := wire.Greeting{
 		Mechanism: mech.Name(),
-		AsServer:  role.asServer(),
+		// NULL has no roles, and RFC 37 has the field zero.
+		AsServer: role.asServer() && mech.Name() != "NULL",
 	}
 
 	// Client sends synchronously first (spec §6.1: client initiates).
@@ -209,6 +210,14 @@ func errorReason(cmd *wire.Command) (string, error) {
 	return ec.Reason, err
 }
 
+// ErrPeerRefused matches the error of a handshake that the peer ended with an
+// ERROR. RFC 37 has a client not connect again with the same credentials.
+var ErrPeerRefused = errors.New("conn: refused by the peer")
+
+type peerRefused struct{ error }
+
+func (e peerRefused) Unwrap() []error { return []error{e.error, ErrPeerRefused} }
+
 // abandoned says that the handshake ended with ctx. The mechanism may still be
 // running then, so receive sees to wiping its keys.
 type abandoned struct{ error }
@@ -292,7 +301,7 @@ func runHandshakeLoop(ctx context.Context, raw net.Conn, fw *wire.FrameWriter, m
 			if perr != nil {
 				return fmt.Errorf("%w: malformed peer ERROR: %v", ErrHandshakeFail, perr)
 			}
-			return fmt.Errorf("%w: peer ERROR: %q", ErrHandshakeFail, ec.Reason)
+			return peerRefused{fmt.Errorf("%w: peer ERROR: %q", ErrHandshakeFail, ec.Reason)}
 		}
 		if isMetadataBearing(cmd.Name) && len(cmd.Data) > cfg.maxMetadataSize {
 			emitERROR(fw, reasonMetadata)
@@ -493,6 +502,10 @@ func doHandshake(ctx context.Context, raw net.Conn,
 		if cfg.maxMessageSize > 0 {
 			maxBody = min(maxBody, cfg.maxMessageSize)
 		}
+		// The reader's limit also meets commands, such as the PONG to our
+		// PING, so it has a floor. Messages are held to the limit itself.
+		maxFrame := maxBody
+		maxBody = max(maxBody, minCommandBodyLimit)
 		if mech.Name() == "CURVE" && maxBody <= math.MaxInt64-curveMessageOverhead {
 			maxBody += curveMessageOverhead
 		}
@@ -502,6 +515,7 @@ func doHandshake(ctx context.Context, raw net.Conn,
 			mech:     mech,
 			peerMeta: peerMeta,
 
+			maxFrame:   maxFrame,
 			maxMessage: cfg.maxMessageSize,
 			heard:      make(chan struct{}),
 		}

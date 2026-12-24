@@ -679,6 +679,14 @@ pipe, not only the ones described here.
   `Recv`. It takes none while another goroutine is in `Recv`, and then reports no
   `POLLIN`. `XSUB` does not filter, as in libzmq.
 
+**Amendment (2026-12-24).** A message given to `XSUB.Send` whose first frame
+starts with `0x01` or `0x00` must be that single frame, else it returns
+`ErrSubscriptionFrames` and sends nothing. Other messages are passed on with all
+their frames. The filter inherited on reconnect (above) is emptied one handshake
+timeout after the new connection's handshake. All four socket types now
+reconnect the connections they made with `Connect`, so "no auto-reconnect" in
+§1 no longer holds.
+
 ## 10. References
 
 - [RFC 29/PUBSUB — Publish-Subscribe Pattern](https://rfc.zeromq.org/spec/29/)

@@ -516,5 +516,8 @@ func parseMessage(cmd wire.Command, sharedKey *SharedKey, prefix [16]byte) (byte
 		return 0, nil, 0, fmt.Errorf("%w: plaintext too short", ErrMalformedMessage)
 	}
 	flags := plain[0]
+	if flags&^(flagMore|flagCommand) != 0 {
+		return 0, nil, 0, fmt.Errorf("%w: reserved flags %#x", ErrMalformedMessage, flags)
+	}
 	return flags, plain[1:], nonce, nil
 }

@@ -1001,8 +1001,10 @@ func (ps *pipeSet) recvDeparted() (Message, *pipe) {
 }
 
 // recvOlder takes a queued message from a live pipe that joined before the
-// given moment, so that a successor never overtakes what its predecessor sent.
-// ps.mu must be held.
+// given moment, so that departed peers take turns with those that were already
+// connected. It promises no order across a reconnect: a new connection made
+// before the old one was seen to end is one of those, and as in libzmq the
+// messages of the two can interleave. ps.mu must be held.
 func (ps *pipeSet) recvOlder(than uint64) (Message, *pipe) {
 	for i := range ps.pipes {
 		at := (ps.liveTurn + i) % len(ps.pipes)

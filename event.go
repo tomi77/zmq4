@@ -25,8 +25,8 @@ const (
 	EventHandshakeSucceeded
 	// EventHandshakeFailed is emitted when a ZMTP handshake fails.
 	EventHandshakeFailed
-	// EventDisconnected is emitted when a pipe is removed due to an unexpected
-	// peer-initiated connection drop while the socket is still open. A socket
+	// EventDisconnected is emitted when a connection ends while the socket is
+	// still open, whether the peer closed it or the socket dropped it. A socket
 	// also emits it, with Err set, for a peer that it turns away after the
 	// handshake, accepted or dialled, e.g. with [ErrDuplicateIdentity] or
 	// [ErrIncompatiblePeer].

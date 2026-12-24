@@ -8,7 +8,17 @@ Peers have to speak ZMTP 3.1: with `libzmq` that means 4.3.3 or newer.
 
 A connection made with `Connect` over `tcp` or `ipc` is re-established when it
 is lost; `WithReconnect(min, max)` sets the delays, and `WithReconnect(0, 0)`
-turns it off.
+turns it off. Code that calls `Connect` again after a loss has to stop doing so
+(or turn reconnecting off), or it gets duplicate connections and messages. No
+order is promised across a reconnect.
+
+After a peer answers the handshake of a reconnect with an `ERROR`, the socket
+stops reconnecting to that endpoint and drops what it had queued for it, until
+`Connect` is called again. A ZAP status `300` and a connection closed without
+`ERROR` are retried, but a `500`, also for a passing failure of the handler,
+stops the clients it refuses.
+
+`Bind` on an `ipc` path replaces a socket file that nobody listens on.
 
 `WithHeartbeat(interval, timeout)` sends `PING` and drops a peer that has gone
 silent; it is off by default.
@@ -110,9 +120,11 @@ every queue is full. When a send queue is full, `PUB` and `XPUB` drop the messag
 for that peer. The other sending sockets make `Send` wait until there is room, the context is done
 or the socket closes; `WithSndHWMPolicy(zmq4.Drop)` makes them drop instead.
 `PUB` and `XPUB` always drop and `REQ` always waits, whatever the policy. `SUB`
-and `XSUB` (`XSUB.Send` included) always wait too: they send only subscriptions,
-which are never dropped. `XSUB.Send` queues its frame for every peer or for none,
-so one full queue delays it for all of them. Unlike
+and `XSUB` (`XSUB.Send` included) always wait too: what they send upstream is
+never dropped for a full queue. `XSUB.Send` queues its message for every peer or
+for none, so one full queue delays it for all of them. A subscription or cancel
+given to it has to be a single frame (`ErrSubscriptionFrames`); other messages
+are passed on with all their frames. Unlike
 `libzmq`, `ROUTER` waits by default, so one slow peer can hold up its sender.
 
 A full receive queue stops reading from that peer, which pushes back on the
@@ -171,7 +183,7 @@ for `POLLOUT`; `XPUB` is ready for `POLLIN` while subscriptions wait for `Recv`.
 `SUB` is not ready for messages of a topic it has unsubscribed from, nor while
 another goroutine is in its `Recv`.
 `REQ` is ready for `POLLIN` only for the reply it is waiting for, or when the
-peer it asked is gone.
+peer it asked is gone. `REP` is not ready for `POLLIN` while it owes a reply.
 
 ## Security
 
@@ -252,7 +264,10 @@ An identity belongs to one peer at a time: `ROUTER` disconnects a second peer
 that announces it, unless `WithRouterHandover` lets the newcomer take over.
 
 > CURVE was made compatible with `libzmq` after `v1.0.0` and does not
-> interoperate with that release: upgrade both ends together.
+> interoperate with that release: upgrade both ends together. A `v1.0.0` peer
+> also does not know `PING`: it hands it to the application as a message. So do
+> not use `WithHeartbeat` towards one, and expect one such message when a client
+> reconnects to its `ROUTER` or `PAIR`.
 
 ## Benchmarks
 

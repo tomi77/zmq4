@@ -290,7 +290,11 @@ func runScenario(t *testing.T, ctx context.Context, ourConn *conn.Conn, sc fixtu
 	t.Helper()
 	switch sc {
 	case fixture.ScenarioHandshake:
-		// Just having ourConn means the handshake completed.
+		// Just having ourConn means our handshake completed. The bridge
+		// checks its own, then waits for us to leave.
+		if err := ourConn.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
 	case fixture.ScenarioSingle:
 		payload := bytes.Repeat([]byte{0x42}, 1024)
 		if err := ourConn.WriteFrame(wire.Frame{Kind: wire.FrameMessage, Body: payload}); err != nil {
@@ -353,15 +357,15 @@ func allocLibzmqListenEndpoint(t *testing.T, scheme string) (endpoint, sharedDir
 }
 
 // allocOurListenEndpoint produces the endpoint we pass to
-// transport.Listen on our side. For tcp this is `tcp://127.0.0.1:0`
-// — transport.Listen will resolve the port; the caller pulls the
+// transport.Listen on our side. For tcp this is `tcp://127.0.0.1:*`
+// (port 0 is not a valid endpoint) — transport.Listen will resolve the port; the caller pulls the
 // concrete address from lis.Addr() afterwards. For ipc this is the
 // same per-test-directory path as allocLibzmqListenEndpoint.
 func allocOurListenEndpoint(t *testing.T, scheme string) (endpoint, sharedDir string) {
 	t.Helper()
 	switch scheme {
 	case "tcp":
-		return "tcp://127.0.0.1:0", ""
+		return "tcp://127.0.0.1:*", ""
 	case "ipc":
 		dir := t.TempDir()
 		path := filepath.Join(dir, "zmq.sock")

@@ -172,3 +172,37 @@ func TestXPUBCancelsWhenLibzmqSubscriberLeaves(t *testing.T) {
 		sub.Close()
 	}
 }
+
+// ZMTP has no message without frames, so ours sends an empty one, which libzmq
+// receives.
+func TestEmptyMessageReachesLibzmq(t *testing.T) {
+	ep := freeEndpoint(t)
+	rep := zmq4.NewREP()
+	t.Cleanup(func() { rep.Close() })
+	check(t, rep.Bind(ctx(t), ep))
+	req := peer(t, pz.REQ)
+	check(t, req.Connect(ep))
+	_, err := req.Send("q", 0)
+	check(t, err)
+	_, err = rep.Recv(ctx(t))
+	check(t, err)
+	check(t, rep.Send(ctx(t), nil))
+	m, err := req.RecvMessage(0)
+	check(t, err)
+	if len(m) != 1 || m[0] != "" {
+		t.Fatalf("reply = %q", m)
+	}
+
+	ep = freeEndpoint(t)
+	server := peer(t, pz.REP)
+	check(t, server.Bind(ep))
+	client := zmq4.NewREQ()
+	t.Cleanup(func() { client.Close() })
+	check(t, client.Connect(ctx(t), ep))
+	check(t, client.Send(ctx(t), zmq4.NewMsg()))
+	m, err = server.RecvMessage(0)
+	check(t, err)
+	if len(m) != 1 || m[0] != "" {
+		t.Fatalf("request = %q", m)
+	}
+}

@@ -29,7 +29,8 @@ func main() {
 	}
 	defer clientSec.Zero()
 
-	// Server: REP with CURVE, accepts any client (no authorizer).
+	// Server: REP with CURVE, whose Authorizer accepts any client. Without one
+	// every client is rejected.
 	serverOpts := curve.ServerOptions{
 		OurPublicKey: serverPub,
 		OurSecretKey: &serverSec,

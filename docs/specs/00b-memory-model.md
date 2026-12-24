@@ -49,6 +49,10 @@ methods whose name ends in `Frame` and is documented explicitly at every call si
 └──────────────────────────────────────────────────────────────┘
 ```
 
+**Amendment (2026-12-24).** `RecvMsg` and `RecvFrame` were never added, here or
+in §2 and §4. Sockets have `Recv`, which returns an owned `Message`; there is no
+zero-copy receive.
+
 Rule: **every upward layer boundary passes owned data**. Aliasing is an
 internal implementation detail and must not leak upward except through
 explicitly named opt-in methods.

@@ -10,7 +10,8 @@ JSON config schema:
         "role":        "dialer" | "listener",
         "endpoint":    "tcp://127.0.0.1:5555" | "ipc:///tmp/zmq.sock",
         "mechanism":   "NULL" | "PLAIN" | "CURVE",
-        "socket_type": "PAIR" | "REQ" | "REP" | "DEALER" | "ROUTER",
+        "socket_type": "PAIR" | "REQ" | "REP" | "DEALER" | "ROUTER" |
+                       "PUB" | "SUB" | "XPUB" | "XSUB" | "PUSH" | "PULL",
         "scenario":    "handshake" | "single" | "multipart",
         "plain":     {"user": "...", "pass": "..."}            # PLAIN only
         "curve":     {"server_key": "<z85>",                   # CURVE only
@@ -30,6 +31,16 @@ import json
 import sys
 import time
 import zmq
+from zmq.auth.thread import ThreadAuthenticator
+from zmq.utils.monitor import recv_monitor_message
+
+# No single wait may take longer, so that a bridge whose peer never shows up
+# ends with an error instead of running forever.
+TIMEOUT_MS = 20_000
+
+HANDSHAKE_FAILED = (zmq.EVENT_HANDSHAKE_FAILED_NO_DETAIL
+                    | zmq.EVENT_HANDSHAKE_FAILED_PROTOCOL
+                    | zmq.EVENT_HANDSHAKE_FAILED_AUTH)
 
 
 SOCKET_TYPES = {
@@ -70,9 +81,43 @@ def configure_security(sock: zmq.Socket, mechanism: str, params: dict) -> None:
     raise ValueError(f"unknown mechanism {mechanism!r}")
 
 
-def run_scenario(sock: zmq.Socket, scenario: str, socket_type: str) -> None:
+def wait_event(monitor: zmq.Socket, wanted: int) -> None:
+    """Block until the socket reports wanted; fail on a failed handshake."""
+    deadline = time.monotonic() + TIMEOUT_MS / 1000
+    while True:
+        left = int((deadline - time.monotonic()) * 1000)
+        if left <= 0 or not monitor.poll(left):
+            raise TimeoutError(f"no {zmq.Event(wanted)!r}")
+        event = recv_monitor_message(monitor)["event"]
+        if event & HANDSHAKE_FAILED:
+            raise RuntimeError(f"handshake failed: {event!r}")
+        if event == wanted:
+            return
+
+
+def publish_until_gone(sock: zmq.Socket, monitor: zmq.Socket, frames: list) -> None:
+    """Publish until the subscriber leaves.
+
+    PUB drops what it sends before the subscription arrives, and does not tell
+    when that is. The subscriber leaves once it has received a message.
+    """
+    deadline = time.monotonic() + TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        sock.send_multipart(frames)
+        while monitor.poll(50):
+            event = recv_monitor_message(monitor)["event"]
+            if event & HANDSHAKE_FAILED:
+                raise RuntimeError(f"handshake failed: {event!r}")
+            if event == zmq.EVENT_DISCONNECTED:
+                return
+    raise TimeoutError("the subscriber did not leave")
+
+
+def run_scenario(sock: zmq.Socket, monitor: zmq.Socket, scenario: str, socket_type: str) -> None:
     if scenario == "handshake":
-        # A usable socket means the handshake completed.
+        # Stay until the peer closes: closing first could cut off its handshake.
+        wait_event(monitor, zmq.EVENT_HANDSHAKE_SUCCEEDED)
+        wait_event(monitor, zmq.EVENT_DISCONNECTED)
         return
 
     if socket_type in ("REQ", "DEALER"):
@@ -95,35 +140,34 @@ def run_scenario(sock: zmq.Socket, scenario: str, socket_type: str) -> None:
         return
 
     if socket_type == "PUB":
-        # PUB: wait briefly for subscriptions to propagate, then send.
-        time.sleep(0.1)
         if scenario == "single":
-            sock.send(b"INTEROP")
+            publish_until_gone(sock, monitor, [b"INTEROP"])
         elif scenario == "multipart":
-            sock.send_multipart([b"INTEROP", b"INTEROP_P1", b"INTEROP_P2"])
+            publish_until_gone(sock, monitor, [b"INTEROP", b"INTEROP_P1", b"INTEROP_P2"])
         else:
             raise ValueError(f"unknown scenario {scenario!r}")
         return
 
     if socket_type in ("SUB", "XSUB"):
         # SUB/XSUB: subscribe to all, then receive one message.
-        sock.setsockopt(zmq.SUBSCRIBE, b"")
+        if socket_type == "SUB":
+            sock.setsockopt(zmq.SUBSCRIBE, b"")
+        else:
+            sock.send(b"\x01")  # XSUB has no SUBSCRIBE option (EINVAL)
         if scenario == "single":
             sock.recv()
         elif scenario == "multipart":
             sock.recv_multipart()
         else:
             raise ValueError(f"unknown scenario {scenario!r}")
+        # The publisher may be gone by now. XSUB then queues its subscription
+        # again for the next connection, and would linger on it.
+        sock.setsockopt(zmq.LINGER, 0)
         return
 
     if socket_type == "XPUB":
-        # XPUB: wait briefly for subscriptions, drain subscription frames, then send.
-        time.sleep(0.1)
-        # Drain any pending subscription frames with a short poll.
-        poller = zmq.Poller()
-        poller.register(sock, zmq.POLLIN)
-        while poller.poll(timeout=50):
-            sock.recv()  # consume subscription frame
+        # XPUB: wait for the subscription, then send.
+        sock.recv()
         if scenario == "single":
             sock.send(b"INTEROP")
         elif scenario == "multipart":
@@ -171,13 +215,23 @@ def main() -> int:
     socket_type_name = (cfg.get("socket_type") or "PAIR").upper()
     zmq_type = SOCKET_TYPES.get(socket_type_name, zmq.PAIR)
     sock = ctx.socket(zmq_type)
-    sock.setsockopt(zmq.LINGER, 1000)
+    sock.setsockopt(zmq.LINGER, TIMEOUT_MS)
+    sock.setsockopt(zmq.RCVTIMEO, TIMEOUT_MS)
+    sock.setsockopt(zmq.SNDTIMEO, TIMEOUT_MS)
+    monitor = sock.get_monitor_socket()
+    auth = None
 
     try:
         # Mechanism-specific options must be set BEFORE bind/connect.
         plain_params = dict(cfg.get("plain", {}))
         plain_params["is_server"] = cfg["role"] == "listener"
         curve_params = dict(cfg.get("curve", {}))
+        if cfg["mechanism"] == "PLAIN" and plain_params["is_server"]:
+            # A libzmq PLAIN server drops every client unless a ZAP handler
+            # accepts it.
+            auth = ThreadAuthenticator(ctx)
+            auth.start()
+            auth.configure_plain(domain="*", passwords={plain_params["user"]: plain_params["pass"]})
         configure_security(sock, cfg["mechanism"],
                            plain_params if cfg["mechanism"] == "PLAIN" else curve_params)
 
@@ -190,14 +244,18 @@ def main() -> int:
             sock.connect(cfg["endpoint"])
             print(f"READY {cfg['endpoint']}", flush=True)
 
-        run_scenario(sock, cfg["scenario"], socket_type_name)
+        run_scenario(sock, monitor, cfg["scenario"], socket_type_name)
         print("OK", flush=True)
         return 0
     except Exception as exc:
         print(f"ERR {type(exc).__name__}: {exc}", flush=True)
         return 1
     finally:
+        sock.disable_monitor()
+        monitor.close(linger=0)
         sock.close()
+        if auth is not None:
+            auth.stop()
         ctx.term()
 
 

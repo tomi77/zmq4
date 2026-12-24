@@ -47,6 +47,10 @@ What F5a explicitly does **not** do:
 - **No monitoring events.** Socket monitoring (RFC 23 §5 monitoring
   commands) is F6.
 
+**Amendment (2026-12-24).** Heartbeat, reconnect, high-water marks and
+monitoring have since been added. This also settles the open question on
+auto-reconnect in §9.
+
 Forbidden dependencies (per `00-meta-overview.md` §3): none — L5 is the
 top layer. All internal packages are available. No `cgo`.
 
@@ -128,6 +132,9 @@ func WithHandshakeTimeout(d time.Duration) Option
 
 Only one security option may be set per socket. Providing two security
 options panics at construction time.
+
+**Amendment (2026-12-24).** Nothing panics: the last security option wins, here
+and in the `newSocketConfig` description below.
 
 Bind-side and Connect-side security options are checked at use time:
 `WithPLAINServer` on a socket that only ever calls `Connect` returns
@@ -589,6 +596,8 @@ back to idle; REP keeps the reply owed, so `Send` may be retried and `Recv`
 returns `ErrState`. `XSUB.Send` writes to the connection directly and still does
 not honour `ctx`.
 
+**Amendment (2026-12-24).** `XSUB.Send` now queues its message and honours `ctx`.
+
 **Envelope management in REQ:**
 - `Send`: prepends one empty frame (`wire.Frame{Kind: FrameMessage, More: true, Body: nil}`) before the first payload frame.
 - `Recv`: reads frames until the first empty delimiter, then collects
@@ -960,3 +969,11 @@ delimiter frame, as libzmq does; the pass-through for such replies is gone. One
 `REQ.Recv` runs at a time. A failed write ends the use of a connection whatever
 the error. Messages of departed peers take turns with those of peers that were
 connected when they left, so neither starves and a successor never overtakes.
+
+**Amendment (2026-12-24).** "A successor never overtakes" is false. A new
+connection made before the old one was seen to end counts as connected, and the
+messages of the two can interleave, as in libzmq. No order is promised across a
+reconnect.
+
+**Amendment (2026-12-24, empty messages).** `REQ.Send` and `REP.Send` send one
+empty part for a message without parts.

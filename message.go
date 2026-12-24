@@ -2,10 +2,18 @@ package zmq4
 
 // Message is an ordered sequence of message parts.
 // Each part is an owned byte slice; callers may retain and mutate freely.
-// ZMTP has no way to send a message without parts. Sockets that add an envelope,
-// such as REQ and REP, still deliver one; the others deliver nothing, though
+// ZMTP has no way to send a message without parts. REQ and REP send one empty
+// part instead, which the peer receives; the others deliver nothing, though
 // Send succeeds. Send an empty part to signal something without content.
 type Message [][]byte
+
+// atLeastOnePart returns msg, or a single empty part for a message without any.
+func atLeastOnePart(msg Message) Message {
+	if len(msg) == 0 {
+		return Message{{}}
+	}
+	return msg
+}
 
 // NewMsg returns a Message composed of the given frames.
 // Called with no arguments it returns an empty Message.

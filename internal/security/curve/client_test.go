@@ -520,7 +520,7 @@ func TestClientWrapUnwrapRoundTrip(t *testing.T) {
 
 			// Reverse: synthesise a server→client MESSAGE under
 			// recvPrefix and feed it to c.Unwrap.
-			outer, err := encodeMessage(wantFlags, tc.body, peerKey, recvPrefix, uint64(1+ /*nonce slot per subtest*/ 0))
+			outer, err := encodeMessage(wantFlags, tc.body, peerKey, recvPrefix, 2) // after that of READY
 			if err != nil {
 				t.Fatalf("encodeMessage: %v", err)
 			}
@@ -550,7 +550,7 @@ func TestClientWrapUnwrapRoundTrip(t *testing.T) {
 func TestClientUnwrapReplayReturnsErrNonceReused(t *testing.T) {
 	c, peerKey, _, recvPrefix := newClientDoneAndPeerKey(t)
 
-	outer, _ := encodeMessage(0x00, []byte("once"), peerKey, recvPrefix, 1)
+	outer, _ := encodeMessage(0x00, []byte("once"), peerKey, recvPrefix, 2)
 	outerBody, _ := wire.EncodeCommand(outer)
 	frame := wire.Frame{Kind: wire.FrameMessage, Body: outerBody}
 
