@@ -22,6 +22,12 @@ func (s *DEALER) Connect(ctx context.Context, endpoint string) error {
 	return s.base.connect(ctx, endpoint, "DEALER")
 }
 
+// Send queues msg for one of the peers, in turn, and blocks while none has room
+// or ctx is done, when it returns ctx.Err(). A connection that is being
+// re-established still takes messages, see [WithReconnect]. With
+// [WithImmediate] it does not, and Send waits for a connected peer: give ctx a
+// deadline, as an outage can last for ever. A nil error does not mean that a
+// peer got msg.
 func (s *DEALER) Send(ctx context.Context, msg Message) error {
 	_, err := s.base.sendToAny(ctx, pipeMsg{body: msg}, nil)
 	return err

@@ -3,7 +3,9 @@
 package libzmq
 
 import (
+	"context"
 	"crypto/rand"
+	"errors"
 	"testing"
 	"time"
 
@@ -105,5 +107,38 @@ func TestSubscriptionsReplayedToLibzmq(t *testing.T) {
 	check(t, err)
 	if got != "\x01t" {
 		t.Fatalf("subscription %q", got)
+	}
+}
+
+// With WithImmediate nothing sent while libzmq was away reaches it later, and
+// its PONG is what lets the reconnected socket send.
+func TestImmediateReconnectToLibzmq(t *testing.T) {
+	ep := freeEndpoint(t)
+	first := peer(t, pz.ROUTER)
+	check(t, first.Bind(ep))
+	dealer := zmq4.NewDEALER(zmq4.WithImmediate(), zmq4.WithReconnect(10*time.Millisecond, 100*time.Millisecond),
+		zmq4.WithHandshakeTimeout(timeout)) // too long to be what opens the connection
+	t.Cleanup(func() { dealer.Close() })
+	check(t, dealer.Connect(ctx(t), ep))
+	check(t, first.Close())
+	time.Sleep(300 * time.Millisecond)
+
+	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := dealer.Send(short, zmq4.NewStringMsg("stale")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Send without a connection: %v", err)
+	}
+
+	second := peer(t, pz.ROUTER)
+	rebind(t, second, ep)
+	start := time.Now()
+	check(t, dealer.Send(ctx(t), zmq4.NewStringMsg("fresh")))
+	if d := time.Since(start); d > timeout/2 {
+		t.Errorf("Send took %v: the PING was not answered", d)
+	}
+	msg, err := second.RecvMessage(0)
+	check(t, err)
+	if msg[len(msg)-1] != "fresh" {
+		t.Fatalf("received %q", msg)
 	}
 }

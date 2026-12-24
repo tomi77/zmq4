@@ -59,6 +59,7 @@ type socketConfig struct {
 	heartbeatTimeout  time.Duration
 
 	reconnectMin time.Duration // first delay before dialling again; 0 = never
+	immediate    bool
 	reconnectMax time.Duration
 }
 
@@ -354,6 +355,8 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // own subscriptions for the one after it. So if a connection breaks before the
 // peer has repeated all of them, the rest are not covered on the next.
 //
+// [WithImmediate] changes what happens to the send queue.
+//
 // A lost connection can take many messages with it: all that was written to it
 // and had not reached the peer, however long ago Send returned. Only what had
 // not been written yet is sent over the next connection.
@@ -384,6 +387,37 @@ func WithReconnect(min, max time.Duration) Option {
 		panic("zmq4: WithReconnect: need 0 < min <= max, or both 0")
 	}
 	return func(cfg *socketConfig) { cfg.reconnectMin, cfg.reconnectMax = min, max }
+}
+
+// WithImmediate keeps messages from waiting for a connection that is not there,
+// as ZMQ_IMMEDIATE does in libzmq: a message that cannot go out now is not to go
+// out later. The socket still reconnects, see [WithReconnect]. It matters to
+// connections made with Connect over tcp and ipc; Connect itself only returns
+// once connected, with or without it.
+//
+// Once the loss of a connection is known, what was queued for it and not yet
+// written is dropped, and nothing more is queued until there is a connection
+// again. Meanwhile Send on DEALER, PUSH, PAIR and REQ uses another peer, or
+// waits for one until its ctx ends; a Send waiting when the connection is lost
+// does the same. ROUTER.Send returns [ErrNoRoute] for the peer, and PUB and
+// XPUB drop what that subscriber would have got, and forget its subscriptions
+// until it repeats them.
+//
+// A ROUTER or PAIR server can turn a new connection away after the handshake,
+// so a connection re-established to one takes messages only once the server has
+// answered a PING, or after the handshake timeout (see [WithHandshakeTimeout])
+// for a server that does not answer. The exceptions listed at [WithReconnect]
+// apply: a libzmq server that is already taken answers and ignores.
+//
+// This is not a delivery guarantee. Until a loss is noticed, Send goes on
+// accepting messages, which are then gone: a host that disappears without
+// closing the connection is noticed only when TCP gives up, or sooner with
+// [WithHeartbeat]. A connection whose messages are not being read with Recv
+// counts as lost only once they have been taken in. And what had been written
+// to a connection when it broke may not have arrived, while Send had returned
+// nil.
+func WithImmediate() Option {
+	return func(cfg *socketConfig) { cfg.immediate = true }
 }
 
 // connOptions returns the settings of each connection.

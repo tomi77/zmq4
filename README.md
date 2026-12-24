@@ -12,6 +12,13 @@ turns it off. Code that calls `Connect` again after a loss has to stop doing so
 (or turn reconnecting off), or it gets duplicate connections and messages. No
 order is promised across a reconnect.
 
+By default what is queued waits for the next connection, and `Send` goes on
+taking messages meanwhile. Where a late message is worse than none, such as a
+command to a device, `WithImmediate()` (libzmq's `ZMQ_IMMEDIATE`) drops the
+queue with the connection and lets `Send` wait, or use another peer, until
+there is a connection again. It is not a delivery guarantee: add
+`WithHeartbeat` to notice a host that vanished without closing the connection.
+
 Losing a connection can lose many messages, not only the one being sent: all
 that the operating system had accepted and not yet delivered. Only what had not
 been written is sent over the next connection, so use your own acknowledgements

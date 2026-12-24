@@ -116,6 +116,12 @@ type pipe struct {
 	confirm       bool
 	confirmWithin time.Duration
 
+	// immediate is WithImmediate on an outgoing connection that is kept alive.
+	// unconfirmed then keeps a reconnect from being given messages until the
+	// writer has seen that the peer took it.
+	immediate   bool
+	unconfirmed atomic.Bool
+
 	// dropWhenFull says that a message that finds the receive queue full is
 	// dropped instead of holding up the reader.
 	dropWhenFull bool
@@ -242,6 +248,9 @@ func (p *pipe) readLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	defer func() {
 		if selfClose {
 			return // socket.close() owns the cleanup
+		}
+		if p.immediate {
+			p.markBroken() // whoever still holds the pipe must not queue on it
 		}
 		ps.retire(p)
 		if p.onDisconnect != nil {
@@ -384,6 +393,10 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 	if p.confirm && !p.awaitPeer(ps, closeCh) {
 		return
 	}
+	if p.unconfirmed.Load() {
+		p.unconfirmed.Store(false)
+		ps.wake()
+	}
 	for {
 		// select picks at random: take nothing for a connection known lost.
 		if p.isBroken() {
@@ -472,6 +485,9 @@ func (p *pipe) awaitPeer(ps *pipeSet, closeCh <-chan struct{}) bool {
 	case <-p.broken:
 		return false
 	case <-closeCh:
+		if p.unconfirmed.Load() {
+			return false // nothing was queued for it
+		}
 		// Lingering: the queue still must not go to a peer that is about to
 		// turn us away.
 		select {
@@ -868,6 +884,11 @@ func (ps *pipeSet) add(p *pipe) {
 		} else {
 			p.ep.outCh, p.ep.held = nil, nil
 		}
+		if p.immediate && p.ep.connected && mayTurnAway(p.conn) {
+			p.confirm = true
+			p.unconfirmed.Store(true)
+		}
+		p.ep.connected = true
 	}
 	p.room = &ps.room // before the writer starts
 	ps.seq++
@@ -990,7 +1011,7 @@ func (ps *pipeSet) sendable() []*pipe {
 	defer ps.mu.Unlock()
 	var live []*pipe
 	for _, p := range ps.pipes {
-		if !p.isBroken() {
+		if !p.isBroken() && !p.unconfirmed.Load() {
 			live = append(live, p)
 		}
 	}
@@ -1142,7 +1163,7 @@ func (ps *pipeSet) pick(pipes []*pipe) *pipe {
 		at := (ps.robin + i) % len(pipes)
 		p := pipes[at]
 		switch {
-		case p.isBroken():
+		case p.isBroken() || p.unconfirmed.Load():
 		case p.hasRoom():
 			ps.robin = at + 1
 			return p
@@ -1186,6 +1207,9 @@ func (ps *pipeSet) route(id []byte) (_ *pipe, moving bool) {
 	defer ps.mu.Unlock()
 	if p := ps.byID[string(id)]; p != nil {
 		if !p.isBroken() {
+			if p.unconfirmed.Load() {
+				return nil, false // not connected yet
+			}
 			return p, false
 		}
 		moving = p.moving()

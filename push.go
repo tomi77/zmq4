@@ -5,7 +5,7 @@ import "context"
 // PUSH is a pipeline push socket. It pairs only with PULL peers.
 // Send distributes messages round-robin and blocks while no peer has room. A
 // connection that is being re-established still takes messages, see
-// [WithReconnect].
+// [WithReconnect], unless the socket has [WithImmediate].
 // Whatever a peer sends is discarded.
 type PUSH struct {
 	base socketBase
