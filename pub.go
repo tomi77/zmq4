@@ -14,6 +14,9 @@ import (
 // It has two goroutines: subReader (reads subscription frames from the peer
 // and updates the filter) and writer (drains outCh and sends to the wire).
 type pubPipe struct {
+	held  *heldQueue // taken off outCh and not yet written
+	batch batch      // the writer's
+
 	conn  *conn.Conn
 	outCh chan Message
 
@@ -75,6 +78,7 @@ func newPubPipe(c *conn.Conn, subNotify chan<- Message, sndHWM int) *pubPipe {
 	return &pubPipe{
 		conn:        c,
 		outCh:       make(chan Message, sndHWM),
+		held:        &heldQueue{},
 		topicFilter: newTopicFilter(),
 		subNotify:   subNotify,
 		lost:        make(chan struct{}),
@@ -219,11 +223,16 @@ func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 			return
 		default:
 		}
+		// What a connection before this one did not get to goes first.
+		if pp.held.len() > 0 {
+			if !pp.writeQueued(nil) {
+				return
+			}
+			continue
+		}
 		select {
 		case msg := <-pp.outCh:
-			if err := sendFrames(pp.conn, nil, msg); err != nil && pp.retain {
-				// Leave the rest queued for the next connection.
-				pp.conn.Close()
+			if !pp.writeQueued(msg) {
 				return
 			}
 		case <-pp.lost:
@@ -233,6 +242,39 @@ func (pp *pubPipe) writer(closeCh, abort <-chan struct{}) {
 			return
 		}
 	}
+}
+
+// gather fills the batch with what is held, first, if not nil, and what is
+// queued. It reports whether there is anything to write.
+func (pp *pubPipe) gather(first Message) bool {
+	limit := batchLimit(cap(pp.outCh))
+	pp.batch.takeHeld(pp.held, limit)
+	if first != nil {
+		pp.batch.add(nil, first)
+	}
+	for pp.held.len() == 0 && !pp.batch.full(limit) {
+		select {
+		case msg := <-pp.outCh:
+			pp.batch.add(nil, msg)
+			continue
+		default:
+		}
+		break
+	}
+	return len(pp.batch.msgs) > 0
+}
+
+// writeQueued writes one batch. It reports false if the writer has to stop.
+func (pp *pubPipe) writeQueued(first Message) bool {
+	if !pp.gather(first) {
+		return true
+	}
+	if err := pp.batch.write(pp.conn, pp.held, pp.retain, len(pp.outCh) == 0); err != nil && pp.retain {
+		// Leave the rest queued for the next connection.
+		pp.conn.Close()
+		return false
+	}
+	return true
 }
 
 // flush writes out what is left in outCh when the socket closes.
@@ -245,12 +287,7 @@ func (pp *pubPipe) flush(abort <-chan struct{}) {
 			return
 		default:
 		}
-		select {
-		case msg := <-pp.outCh:
-			if sendFrames(pp.conn, nil, msg) != nil {
-				return
-			}
-		default:
+		if !pp.gather(nil) || pp.batch.write(pp.conn, pp.held, pp.retain, len(pp.outCh) == 0) != nil {
 			return
 		}
 	}
@@ -296,15 +333,15 @@ func (sb *socketBase) addPublisherPeer(c *conn.Conn, ep *endpoint, ps *pubPipeSe
 		sb.pipes.mu.Lock()
 		switch {
 		case !pp.retain:
-			ep.pubOut, ep.pubFilter = nil, nil
+			ep.pubOut, ep.pubHeld, ep.pubFilter = nil, nil, nil
 		case ep.pubOut != nil:
 			// Until the peer has repeated its subscriptions, its messages would
 			// be lost without the ones it had.
-			pp.outCh, pp.inherited = ep.pubOut, ep.pubFilter
+			pp.outCh, pp.held, pp.inherited = ep.pubOut, ep.pubHeld, ep.pubFilter
 			// A peer that has not asked again by now does not want it.
 			pp.expiry = time.AfterFunc(sb.cfg.handshakeTimeout, pp.inherited.clear)
 		default:
-			ep.pubOut, ep.pubFilter = pp.outCh, pp.topicFilter
+			ep.pubOut, ep.pubHeld, ep.pubFilter = pp.outCh, pp.held, pp.topicFilter
 		}
 		pp.handOver = func(f *topicFilter) {
 			sb.pipes.mu.Lock()

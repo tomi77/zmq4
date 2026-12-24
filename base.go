@@ -580,7 +580,13 @@ func (sb *socketBase) recvAny(ctx context.Context) (Message, *pipe, error) {
 			}
 		}
 
-		// General path: 0 or ≥3 pipes.
+		// General path: 0 or ≥3 pipes. What is queued already is taken without
+		// building the select below, which costs allocations for every pipe.
+		if ctx.Err() == nil && !sb.closed() {
+			if msg, p := sb.pipes.recvQueued(); p != nil {
+				return msg, p, nil
+			}
+		}
 		pipes := sb.pipes.all()
 		if len(pipes) == 0 {
 			select {
