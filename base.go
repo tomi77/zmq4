@@ -6,6 +6,7 @@ import (
 	"net"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tomi77/zmq4/internal/conn"
@@ -88,6 +89,9 @@ type socketBase struct {
 	closeMu     sync.Mutex
 	listeners   []net.Listener
 	listenersMu sync.Mutex
+
+	// dialling says that a PAIR is dialling a peer it has not reached yet.
+	dialling atomic.Bool
 
 	// monitor is nil without WithMonitor.
 	monitor *monitor
@@ -266,7 +270,8 @@ func (sb *socketBase) admit(c *conn.Conn, socketType string, ep *endpoint) (link
 }
 
 // connect dials endpoint, runs the ZMTP handshake, and adds the resulting
-// pipe. Blocking — returns after handshake succeeds or fails. A connection made
+// pipe. Blocking — returns after handshake succeeds or fails, unless
+// [WithConnectRetry] leaves the dialling to the background. A connection made
 // this way is re-established when it is lost.
 func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) error {
 	sb.closeMu.Lock()
@@ -289,6 +294,12 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 		}
 	}()
 
+	if sb.cfg.connectRetry {
+		if ep := sb.newEndpoint(endpoint, socketType); ep != nil {
+			return sb.connectInBackground(ctx, ep)
+		}
+	}
+
 	c, err := sb.dial(ctx, endpoint, socketType)
 	if sb.closed() {
 		if err == nil {
@@ -307,7 +318,47 @@ func (sb *socketBase) connect(ctx context.Context, endpoint, socketType string) 
 		return err
 	}
 	if ep != nil {
-		sb.manage(ep, l)
+		sb.manage(ep, l, false)
+	}
+	return nil
+}
+
+// connectInBackground is connect for [WithConnectRetry]: it returns what no
+// later attempt could get right, and leaves the dialling to the manager.
+func (sb *socketBase) connectInBackground(ctx context.Context, ep *endpoint) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := transport.CheckDial(ep.addr); err != nil {
+		return err
+	}
+	mech, err := sb.cfg.clientMechFactory(ep.socketType)
+	if err != nil {
+		return err
+	}
+	security.Wipe(mech)
+	if ep.socketType == "PAIR" {
+		// Its one place is taken from now on, until there is a connection to
+		// show for it or the peer refuses.
+		if !sb.dialling.CompareAndSwap(false, true) {
+			return ErrPairAlreadyConnected
+		}
+		ep.claims = true
+	}
+	// No caller saw this connection being made, so with WithImmediate it has to
+	// be confirmed like one that was re-established.
+	ep.connected = true
+	// These send queues can be set up before the peer is known. Not ROUTER's,
+	// which is found by the identity of the peer, nor a publisher's.
+	switch ep.socketType {
+	case "DEALER", "PUSH", "PAIR":
+		if !sb.cfg.immediate {
+			sb.pipes.parkNew(ep, sb.cfg.sndHWM, sb.cfg.sndOverflow)
+		}
+	}
+	sb.manage(ep, link{}, true)
+	if sb.closed() { // manage did nothing if so
+		return ErrClosed
 	}
 	return nil
 }

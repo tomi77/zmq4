@@ -979,6 +979,19 @@ func (ps *pipeSet) park(p *pipe) {
 	ps.changed()
 }
 
+// parkNew sets up the send queue of an endpoint that is yet to be connected.
+func (ps *pipeSet) parkNew(ep *endpoint, hwm int, overflow OverflowPolicy) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ep.outCh, ep.outReady, ep.held = make(chan pipeMsg, hwm), make(chan struct{}, 1), &heldQueue{}
+	ps.parked = append(ps.parked, &pipe{
+		ep: ep, parked: true, overflow: overflow,
+		outCh: ep.outCh, outReady: ep.outReady, held: ep.held,
+		done: make(chan struct{}), broken: make(chan struct{}),
+	})
+	ps.changed()
+}
+
 // changed wakes those waiting for a change to the set. ps.mu must be held.
 func (ps *pipeSet) changed() {
 	close(ps.added)

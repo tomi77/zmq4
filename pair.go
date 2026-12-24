@@ -65,7 +65,7 @@ func (s *PAIR) Bind(ctx context.Context, endpoint string) error {
 // Connect fails with ErrPairAlreadyConnected, without dialling, if there is a
 // peer already. The check cannot see a connection still being made.
 func (s *PAIR) Connect(ctx context.Context, endpoint string) error {
-	if !s.base.closed() && s.occupied() {
+	if !s.base.closed() && (s.occupied() || s.base.dialling.Load()) {
 		return ErrPairAlreadyConnected
 	}
 	return s.base.connect(ctx, endpoint, "PAIR")

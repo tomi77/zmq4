@@ -24,8 +24,13 @@ const (
 type endpoint struct {
 	addr       string
 	socketType string
-	// connected says that there has been a connection; guarded like outCh.
+	// connected says that a connection here is not the one a Connect call waited
+	// for; guarded like outCh.
 	connected bool
+
+	// claims says that the endpoint holds socketBase.dialling. Only its manager
+	// uses it once it runs.
+	claims bool
 
 	// What one connection hands to the next on sockets that retain their send
 	// queue. For pipes these are guarded by the pipeSet's lock.
@@ -57,8 +62,9 @@ func (sb *socketBase) newEndpoint(addr, socketType string) *endpoint {
 	return &endpoint{addr: addr, socketType: socketType}
 }
 
-// manage starts keeping ep connected, unless the socket is closing.
-func (sb *socketBase) manage(ep *endpoint, l link) {
+// manage starts keeping ep connected, unless the socket is closing. With
+// dialFirst there is no connection yet, and l is empty.
+func (sb *socketBase) manage(ep *endpoint, l link, dialFirst bool) {
 	sb.managersMu.Lock()
 	defer sb.managersMu.Unlock()
 	select {
@@ -67,7 +73,7 @@ func (sb *socketBase) manage(ep *endpoint, l link) {
 	default:
 	}
 	sb.managers.Add(1)
-	go sb.keepConnected(ep, l)
+	go sb.keepConnected(ep, l, dialFirst)
 }
 
 // queued reports whether ep holds messages that are still to be sent.
@@ -78,28 +84,37 @@ func (sb *socketBase) queued(ep *endpoint) bool {
 		ep.held != nil && ep.held.len() > 0 || ep.pubHeld != nil && ep.pubHeld.len() > 0
 }
 
-// keepConnected dials ep again each time its connection is lost. While the
+// keepConnected dials ep again each time its connection is lost, and at once
+// with dialFirst. While the
 // socket is closing it goes on only as long as something is queued and the
 // socket lingers.
-func (sb *socketBase) keepConnected(ep *endpoint, l link) {
+func (sb *socketBase) keepConnected(ep *endpoint, l link, dialFirst bool) {
 	defer sb.managers.Done()
 	min, max := sb.cfg.reconnectMin, sb.cfg.reconnectMax
 	delay := min
 	since := time.Now()
 	for {
-		if !sb.awaitLoss(ep, l) {
-			return
-		}
-		if time.Since(since) >= stableFactor*min {
-			delay = min
-		}
-		for {
-			if !sb.pause(ep, delay) {
+		if !dialFirst {
+			if !sb.awaitLoss(ep, l) {
 				return
 			}
-			delay = nextDelay(delay, max)
+			if time.Since(since) >= stableFactor*min {
+				delay = min
+			}
+		}
+		for {
+			var wait time.Duration
+			if dialFirst {
+				dialFirst = false
+			} else {
+				wait, delay = delay, nextDelay(delay, max)
+			}
+			if !sb.pause(ep, wait) {
+				return
+			}
 			var err error
 			if l, err = sb.redial(ep); err == nil {
+				sb.unclaim(ep)
 				break
 			}
 			if errors.Is(err, conn.ErrPeerRefused) {
@@ -114,12 +129,20 @@ func (sb *socketBase) keepConnected(ep *endpoint, l link) {
 // abandon drops what was kept for a connection that will not be made again, and
 // releases whoever waits to queue on it.
 func (sb *socketBase) abandon(ep *endpoint) {
+	sb.unclaim(ep)
 	sb.pipes.mu.Lock()
 	sb.pipes.unpark(ep)
 	sb.pipes.changed()
 	sb.pipes.mu.Unlock()
 	if sb.forget != nil {
 		sb.forget(ep)
+	}
+}
+
+func (sb *socketBase) unclaim(ep *endpoint) {
+	if ep.claims {
+		ep.claims = false
+		sb.dialling.Store(false)
 	}
 }
 

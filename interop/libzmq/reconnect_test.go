@@ -142,3 +142,23 @@ func TestImmediateReconnectToLibzmq(t *testing.T) {
 		t.Fatalf("received %q", msg)
 	}
 }
+
+// What was queued before libzmq was there reaches it, once it has answered the
+// PING.
+func TestConnectRetryToLibzmq(t *testing.T) {
+	ep := freeEndpoint(t)
+	dealer := zmq4.NewDEALER(zmq4.WithConnectRetry(), zmq4.WithReconnect(10*time.Millisecond, 100*time.Millisecond),
+		zmq4.WithHandshakeTimeout(timeout))
+	t.Cleanup(func() { dealer.Close() })
+	check(t, dealer.Connect(ctx(t), ep))
+	check(t, dealer.Send(ctx(t), zmq4.NewStringMsg("early")))
+
+	server := peer(t, pz.ROUTER)
+	rebind(t, server, ep)
+	start := time.Now()
+	msg, err := server.RecvMessage(0)
+	check(t, err)
+	if msg[len(msg)-1] != "early" || time.Since(start) > timeout/2 {
+		t.Fatalf("received %q after %v", msg, time.Since(start))
+	}
+}

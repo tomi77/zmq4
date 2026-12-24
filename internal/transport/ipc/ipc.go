@@ -63,6 +63,20 @@ func stale(path string) bool {
 
 const staleRecheck = 100 * time.Millisecond
 
+// CheckDial reports what is wrong with path as an address to dial.
+func CheckDial(path string) error {
+	if path == "" {
+		return fmt.Errorf("%w: empty ipc path", sentinels.ErrEndpointMalformed)
+	}
+	// As the net package does: the last byte is for the NUL, which an abstract
+	// name (@) does without.
+	limit := len(syscall.RawSockaddrUnix{}.Path)
+	if len(path) > limit || len(path) == limit && path[0] != '@' {
+		return fmt.Errorf("%w: ipc path longer than %d bytes", sentinels.ErrEndpointMalformed, limit-1)
+	}
+	return nil
+}
+
 // Dial opens a Unix domain connection to path. ctx bounds the connect.
 func Dial(ctx context.Context, path string) (*net.UnixConn, error) {
 	if path == "" {

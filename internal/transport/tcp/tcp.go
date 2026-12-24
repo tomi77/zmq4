@@ -91,6 +91,9 @@ func resolveBindAddr(addr string) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
+// CheckDial reports what is wrong with addr as an address to dial.
+func CheckDial(addr string) error { return validateDialAddr(addr) }
+
 func validateDialAddr(addr string) error {
 	host, port, err := splitHostPort(addr)
 	if err != nil {

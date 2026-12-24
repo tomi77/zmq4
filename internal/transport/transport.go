@@ -30,6 +30,25 @@ func Listen(ctx context.Context, endpoint string) (net.Listener, error) {
 	}
 }
 
+// CheckDial reports what would keep Dial from ever reaching endpoint, for a tcp
+// or ipc one: it returns the errors of the address itself.
+func CheckDial(endpoint string) error {
+	scheme, addr, err := ParseEndpoint(endpoint)
+	if err != nil {
+		return err
+	}
+	switch scheme {
+	case "tcp":
+		return tcp.CheckDial(addr)
+	case "ipc":
+		return ipc.CheckDial(addr)
+	case "inproc":
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrSchemeUnknown, scheme)
+	}
+}
+
 // Dial opens a connection for endpoint, parsing the URI per ParseEndpoint
 // and dispatching to the appropriate scheme-specific subpackage.
 func Dial(ctx context.Context, endpoint string) (net.Conn, error) {

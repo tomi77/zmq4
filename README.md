@@ -31,6 +31,11 @@ stops reconnecting to that endpoint and drops what it had queued for it, until
 `ERROR` are retried, but a `500`, also for a passing failure of the handler,
 stops the clients it refuses.
 
+`Connect` waits for the peer and fails if nobody listens. With
+`WithConnectRetry()` it returns at once over `tcp` and `ipc` and dials in the
+background with the same delays; what is sent meanwhile is queued, unless the
+socket has `WithImmediate()`.
+
 `Bind` on an `ipc` path replaces a socket file that nobody listens on.
 
 `WithHeartbeat(interval, timeout)` sends `PING` and drops a peer that has gone

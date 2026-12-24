@@ -60,6 +60,7 @@ type socketConfig struct {
 
 	reconnectMin time.Duration // first delay before dialling again; 0 = never
 	immediate    bool
+	connectRetry bool
 	reconnectMax time.Duration
 }
 
@@ -268,7 +269,8 @@ func WithHandshakeTimeout(d time.Duration) Option {
 // WithLinger sets how long Close waits for messages already accepted by Send to
 // be written out. The default, 0, discards them; a negative duration waits
 // without limit, so Close hangs if a peer stops reading, or if a lost server
-// with messages queued for it never returns. "Written out" means
+// with messages queued for it never returns (or, with [WithConnectRetry], never
+// appears). "Written out" means
 // handed to the transport (the peer's receive queue for inproc), not received by
 // the application on the other side.
 func WithLinger(d time.Duration) Option {
@@ -337,8 +339,8 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // is 100ms and 30s; WithReconnect(0, 0) turns reconnecting off. It applies to
 // tcp and ipc, not inproc. Panics unless 0 < min <= max or both are 0.
 //
-// Connect itself still fails if the first attempt does. While there is no
-// connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
+// Connect itself still fails if the first attempt does, unless the socket has
+// [WithConnectRetry]. While there is no connection, PUSH, DEALER, PAIR, ROUTER, PUB and XPUB keep their send queue
 // for the next one, up to the send high-water mark. PUSH, DEALER and PAIR queue
 // for it only when no other peer is connected; ROUTER, PUB and XPUB queue for
 // the peer a message is meant for, whoever else is connected. ROUTER keeps
@@ -378,7 +380,8 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // server that does not answer. Not covered: a libzmq server that is already
 // taken (a PAIR with a peer, a ROUTER with that identity) keeps the new
 // connection and answers PING on it, but ignores what it receives; and what is
-// sent on the first connection of a Connect is not held back.
+// sent on the first connection of a Connect is not held back (with
+// [WithConnectRetry] it is).
 //
 // A connection counts as lost once what it delivered has been taken in, so an
 // application that does not read a full queue delays the reconnect.
@@ -392,8 +395,8 @@ func WithReconnect(min, max time.Duration) Option {
 // WithImmediate keeps messages from waiting for a connection that is not there,
 // as ZMQ_IMMEDIATE does in libzmq: a message that cannot go out now is not to go
 // out later. The socket still reconnects, see [WithReconnect]. It matters to
-// connections made with Connect over tcp and ipc; Connect itself only returns
-// once connected, with or without it.
+// connections made with Connect over tcp and ipc. It does not make Connect
+// return before there is a connection; [WithConnectRetry] does.
 //
 // Once the loss of a connection is known, what was queued for it and not yet
 // written is dropped, and nothing more is queued until there is a connection
@@ -418,6 +421,38 @@ func WithReconnect(min, max time.Duration) Option {
 // nil.
 func WithImmediate() Option {
 	return func(cfg *socketConfig) { cfg.immediate = true }
+}
+
+// WithConnectRetry makes Connect over tcp and ipc return without waiting for the
+// peer, as in libzmq: the socket dials in the background, with the delays of
+// [WithReconnect], until it gets through, and reconnects as usual from then on.
+//
+// Connect still returns what trying again cannot mend: a malformed address,
+// security options that do not work, [ErrClosed], or an error of a ctx that has
+// already ended. ctx has no say in the attempts that follow; Close ends them,
+// after lingering (see [WithLinger]) if something is queued. Each failed attempt
+// is reported as at any other time, see [WithMonitor]. A peer that answers with
+// an ERROR ends the attempts, and what was queued for it is dropped; the
+// [EventHandshakeFailed] matches [ErrPeerRefused]. Other failures, a peer of an
+// incompatible type or a name that does not resolve among them, are retried.
+//
+// Until the first connection, Send on DEALER, PUSH and PAIR queues messages for
+// it, as while reconnecting, up to [WithSndHWM]; with [WithImmediate] it queues
+// none and waits for the connection instead. REQ.Send waits either way,
+// ROUTER.Send returns [ErrNoRoute], PUB and XPUB have no subscriber to send to,
+// and SUB and XSUB send their subscriptions once connected. DEALER and PUSH with
+// several peers that are all absent spread what is sent over their queues, and
+// what was queued for a peer that never appears stays there. A PAIR is taken by
+// the peer it is dialling: another Connect returns [ErrPairAlreadyConnected].
+//
+// The first connection made this way is treated as a re-established one: it
+// takes messages from a ROUTER's or a PAIR's queue, and with [WithImmediate]
+// any at all, only once such a server has confirmed it (see [WithReconnect]).
+//
+// The option has no effect with WithReconnect(0, 0), which leaves nothing to
+// retry with, or on inproc, where Connect goes on waiting for the Bind.
+func WithConnectRetry() Option {
+	return func(cfg *socketConfig) { cfg.connectRetry = true }
 }
 
 // connOptions returns the settings of each connection.
