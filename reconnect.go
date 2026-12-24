@@ -2,8 +2,11 @@ package zmq4
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/tomi77/zmq4/internal/conn"
 )
 
 const (
@@ -94,8 +97,24 @@ func (sb *socketBase) keepConnected(ep *endpoint, l link) {
 			if l, err = sb.redial(ep); err == nil {
 				break
 			}
+			if errors.Is(err, conn.ErrPeerRefused) {
+				sb.abandon(ep)
+				return
+			}
 		}
 		since = time.Now()
+	}
+}
+
+// abandon drops what was kept for a connection that will not be made again, and
+// releases whoever waits to queue on it.
+func (sb *socketBase) abandon(ep *endpoint) {
+	sb.pipes.mu.Lock()
+	sb.pipes.unpark(ep)
+	sb.pipes.changed()
+	sb.pipes.mu.Unlock()
+	if sb.forget != nil {
+		sb.forget(ep)
 	}
 }
 

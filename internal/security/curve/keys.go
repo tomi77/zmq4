@@ -99,3 +99,17 @@ func precompute(peerPub PublicKey, ourSec *SecretKey) *SharedKey {
 	box.Precompute((*[32]byte)(&out), (*[32]byte)(&peerPub), (*[32]byte)(ourSec))
 	return &out
 }
+
+// canonical reports whether k is the one encoding of its value: below 2^255-19.
+// X25519 accepts others for the same key.
+func canonical(k PublicKey) bool {
+	if k[31] != 0x7f {
+		return k[31] < 0x7f
+	}
+	for _, b := range k[1:31] {
+		if b != 0xff {
+			return true
+		}
+	}
+	return k[0] < 0xed
+}

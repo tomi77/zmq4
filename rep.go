@@ -13,13 +13,37 @@ type REP struct {
 	base     socketBase
 	mu       sync.Mutex
 	recv     bool     // true = "recv" state; must Send before Recv
+	polled   bool     // a Poller has seen the slot taken
 	envPipe  *pipe    // pipe that delivered the last Recv
 	envelope [][]byte // routing envelope (frames up to and incl. delimiter)
 }
 
 // NewREP creates a new REP socket with the given options.
 func NewREP(opts ...Option) *REP {
-	return &REP{base: newSocketBase(newSocketConfig(opts))}
+	s := &REP{base: newSocketBase(newSocketConfig(opts))}
+	s.base.readable = s.readable
+	return s
+}
+
+// readable reports for a Poller whether Recv would find a request: not while a
+// reply is owed, whatever is queued.
+func (s *REP) readable() bool {
+	s.mu.Lock()
+	owed := s.recv
+	s.polled = s.polled || owed
+	s.mu.Unlock()
+	return !owed && s.base.queuedInbound()
+}
+
+// idle gives up the receiving slot, and wakes a Poller that has seen it taken.
+// s.mu must be held.
+func (s *REP) idle() {
+	s.recv = false
+	// Only then: it costs an allocation, and most replies have no Poller.
+	if s.polled {
+		s.polled = false
+		s.base.pipes.wake()
+	}
 }
 
 func (s *REP) Bind(ctx context.Context, endpoint string) error {
@@ -47,7 +71,7 @@ func (s *REP) Recv(ctx context.Context) (Message, error) {
 	msg, p, err := s.base.recvAny(ctx)
 	if err != nil {
 		s.mu.Lock()
-		s.recv = false
+		s.idle()
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -84,7 +108,7 @@ func (s *REP) Send(ctx context.Context, msg Message) error {
 	// Send envelope frames (incl. empty delimiter) followed by payload without
 	// allocating a combined Message slice.
 	// A reply to a peer that has left is dropped.
-	res := p.send(pipeMsg{prefix: env, body: msg}, s.base.closeCh, ctx.Done())
+	res := p.send(pipeMsg{prefix: env, body: atLeastOnePart(msg)}, s.base.closeCh, ctx.Done())
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,7 +116,7 @@ func (s *REP) Send(ctx context.Context, msg Message) error {
 		s.envPipe = p
 		return ctx.Err()
 	}
-	s.recv = false
+	s.idle()
 	s.envelope = nil
 	if res == sendRefused {
 		return ErrClosed

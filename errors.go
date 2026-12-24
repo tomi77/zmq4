@@ -31,6 +31,10 @@ var (
 	// is empty.
 	ErrNoIdentity = errors.New("zmq4: ROUTER Send requires non-empty msg[0]")
 
+	// ErrSubscriptionFrames is returned by XSUB.Send for a subscription or a
+	// cancel that has more frames than one.
+	ErrSubscriptionFrames = errors.New("zmq4: a subscription is a single frame")
+
 	// ErrNoTopic is returned by PUB/XPUB.Send when the message has no frames
 	// (a topic prefix is required).
 	ErrNoTopic = errors.New("zmq4: PUB/XPUB Send requires at least one frame (topic)")

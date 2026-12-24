@@ -15,7 +15,7 @@
 //   - [PUB] — publish socket (topic-filtered broadcast; drop on slow peers)
 //   - [SUB] — subscribe socket (Subscribe/Unsubscribe + fair-queue recv)
 //   - [XPUB] — extended publish (like PUB; Recv returns subscription frames)
-//   - [XSUB] — extended subscribe (like SUB; Send forwards raw sub frames)
+//   - [XSUB] — extended subscribe (like SUB; Send forwards messages upstream)
 //
 // Pipeline pattern (RFC 30):
 //

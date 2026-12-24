@@ -30,6 +30,7 @@ func NewXPUB(opts ...Option) *XPUB {
 		return s.base.addPublisherPeer(c, ep, s.pubPipes, s.subCh)
 	}
 	s.base.closeFn = func() { s.base.closePublisherPipes(s.pubPipes) }
+	s.base.forget = s.pubPipes.forget
 	return s
 }
 

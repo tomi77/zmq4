@@ -30,6 +30,7 @@ type Conn struct {
 	peerMeta wire.Metadata
 	userID   string // of the ZAP reply, if any
 
+	maxFrame   int64 // limit on the body of a message frame
 	maxMessage int64 // zero means no limit
 	message    int64 // size of the message being read
 
@@ -105,7 +106,11 @@ func (c *Conn) ReadFrame() (wire.Frame, error) {
 		if f.Kind == wire.FrameMessage || c.mech.Name() == "CURVE" {
 			f, err = c.unwrap(f)
 			if err == nil && f.Kind == wire.FrameMessage {
-				err = c.count(f)
+				if c.maxFrame > 0 && int64(len(f.Body)) > c.maxFrame {
+					err = wire.ErrFrameTooLarge
+				} else {
+					err = c.count(f)
+				}
 			}
 			if err != nil {
 				return wire.Frame{}, err

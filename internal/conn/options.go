@@ -28,6 +28,10 @@ const (
 	// curveMessageOverhead is what a MESSAGE command adds to the frame it
 	// carries: name (1+7), nonce (8), flags (1) and box authenticator (16).
 	curveMessageOverhead = 33
+
+	// minCommandBodyLimit is the lowest the frame limit goes for commands.
+	// PING and PONG need 23 bytes at most.
+	minCommandBodyLimit = 64
 )
 
 // newConfig builds a config from defaults plus opts. Each Option

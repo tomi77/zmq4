@@ -110,6 +110,9 @@ type socketBase struct {
 	retain bool
 	// replyPipe, if set, returns the only pipe Recv reads from, or nil.
 	replyPipe func() *pipe
+	// forget, if set, drops what the socket type keeps for an endpoint that is
+	// given up.
+	forget func(*endpoint)
 	// readable, if set, tells a Poller whether Recv has something to return, on
 	// a socket where a queued message does not have to be that.
 	readable func() bool

@@ -2,7 +2,9 @@ package zmq4
 
 import (
 	"errors"
+	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/tomi77/zmq4/internal/conn"
@@ -189,7 +191,13 @@ func WithPLAINServer(auth plain.Authenticator) Option {
 
 // WithCURVE configures CURVE client-side keys (Connect side). Bind then fails
 // with [ErrSecurityMismatch].
+//
+// The secret key is referenced, not copied, and used at each handshake, also on
+// reconnecting: zero it only after the sockets that use it are closed. A non-nil
+// Rand is read under a lock belonging to this option, so a reader that is not
+// safe for concurrent use must not be shared between options.
 func WithCURVE(opts curve.ClientOptions) Option {
+	opts.Rand = lockedRand(opts.Rand)
 	return func(cfg *socketConfig) {
 		cfg.clientMechFactory = func(socketType string) (security.ClientMechanism, error) {
 			o := opts
@@ -206,10 +214,12 @@ func WithCURVE(opts curve.ClientOptions) Option {
 // Authorizer every client is rejected, unless [WithZAPDomain] decides. A
 // rejected client is not told the error that the Authorizer returned; it is in
 // the [EventHandshakeFailed] of the server. Bind fails if a key is missing.
+// The secret key and Rand are used as described at [WithCURVE].
 func WithCURVEServer(opts curve.ServerOptions) Option {
 	if opts.Authorizer == nil {
 		opts.Authorizer = func(curve.PublicKey, wire.Metadata) error { return errNoAuthCallback }
 	}
+	opts.Rand = lockedRand(opts.Rand)
 	return func(cfg *socketConfig) {
 		cfg.serverMechFactory = func(socketType string) (security.Mechanism, error) {
 			o := opts
@@ -276,6 +286,8 @@ func WithRouterHandover() Option {
 // a limit on a whole multipart message, and it does not apply where messages
 // pass between two inproc sockets without being framed. A frame takes memory as
 // it arrives, up to this limit for each peer, so raise it with care.
+// The limit is for message frames: the commands of the connection itself, such
+// as PING and PONG, may be up to 64 bytes even if n is lower.
 // Panics if n <= 0.
 func WithMaxFrameSize(n int64) Option {
 	if n <= 0 {
@@ -326,12 +338,23 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // can be lost.
 //
 // PUB and XPUB go on filtering by what a lost peer had subscribed to, also on the
-// next connection, so that nothing is missed until the peer has subscribed
-// again. What it no longer wants is sent to it until it cancels that or the
-// connection ends; SUB filters it out, XSUB does not. It does not pile up: a
-// connection that has subscribed to anything leaves only its own subscriptions
-// for the one after it. So if a connection breaks before the peer has repeated
-// all of them, the rest are not covered on the next.
+// next connection until the handshake timeout has passed since its handshake, so
+// that nothing is missed while the peer subscribes again. What it no longer
+// wants may be sent to it until then; SUB filters that out, XSUB does not. It
+// does not pile up: a connection that has subscribed to anything leaves only its
+// own subscriptions for the one after it. So if a connection breaks before the
+// peer has repeated all of them, the rest are not covered on the next.
+//
+// No order is promised across a reconnect: a peer may hand over messages of the
+// old and of the new connection interleaved. The socket reconnects by itself, so
+// code that also calls Connect again after a loss ends up with duplicate
+// connections and duplicate messages.
+//
+// A peer that answers the handshake of a reconnect with an ERROR has refused the
+// socket, which then stops reconnecting to that endpoint and drops what it had
+// queued for it, until Connect is called again. A ZAP refusal is such an answer,
+// including a 500 for a handler that failed only for the moment. A ZAP status
+// 300 and a connection closed without ERROR are retried.
 //
 // A ROUTER or PAIR server can turn a new connection away, for example while it
 // still holds the old one. So after reconnecting to one, the queue is sent only
@@ -380,7 +403,7 @@ func WithRcvHWM(n int) Option {
 
 // WithSndHWMPolicy overrides the default overflow policy for this socket type.
 // PUB and XPUB always drop, and REQ always waits. So do SUB and XSUB, with
-// XSUB.Send: all they send is subscriptions, and those are never dropped.
+// XSUB.Send: what they send upstream is never dropped for a full queue.
 func WithSndHWMPolicy(p OverflowPolicy) Option {
 	return func(cfg *socketConfig) { cfg.sndOverflow = p }
 }
@@ -415,11 +438,34 @@ func WithZAPDomain(r *zmqzap.Router, domain string) Option {
 //
 // Endpoint is the address given to Bind or Connect in the events of binding and
 // of dialling, and the address of the peer or of the connection in the events of
-// an accepted connection, EventDisconnected and EventClosed.
+// an accepted connection, EventDisconnected and EventClosed. The address of a
+// peer or of a connection has no scheme such as tcp://, and for an accepted ipc
+// connection it does not tell peers apart. EventAcceptFailed has the address of
+// the listener, also without a scheme.
 //
 // The caller owns ch and must not close it. Events are dropped without blocking
 // when ch is full; use a buffered channel sized to the expected burst. A nil ch
 // is a no-op.
 func WithMonitor(ch chan<- SocketEvent) Option {
 	return func(cfg *socketConfig) { cfg.monitorCh = ch }
+}
+
+// lockedRand makes r safe for the handshakes of one option, which run
+// concurrently. A nil r, which stands for crypto/rand, stays nil.
+func lockedRand(r io.Reader) io.Reader {
+	if r == nil {
+		return nil
+	}
+	return &lockedReader{r: r}
+}
+
+type lockedReader struct {
+	mu sync.Mutex
+	r  io.Reader
+}
+
+func (l *lockedReader) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.r.Read(p)
 }
