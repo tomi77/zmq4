@@ -448,7 +448,8 @@ func (s *PUB) Bind(ctx context.Context, endpoint string) error {
 	return s.base.bind(ctx, endpoint, "PUB")
 }
 
-// Connect dials endpoint and runs the ZMTP handshake. Blocking.
+// Connect dials endpoint and runs the ZMTP handshake. Blocking, but see
+// [WithConnectRetry].
 func (s *PUB) Connect(ctx context.Context, endpoint string) error {
 	return s.base.connect(ctx, endpoint, "PUB")
 }

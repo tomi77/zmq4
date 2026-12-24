@@ -20,3 +20,8 @@ func Listen(_ context.Context, _ string) (*net.UnixListener, error) {
 func Dial(_ context.Context, _ string) (*net.UnixConn, error) {
 	return nil, fmt.Errorf("%w: ipc on windows", sentinels.ErrSchemeUnknown)
 }
+
+// CheckDial returns ErrSchemeUnknown on Windows.
+func CheckDial(_ string) error {
+	return fmt.Errorf("%w: ipc on windows", sentinels.ErrSchemeUnknown)
+}

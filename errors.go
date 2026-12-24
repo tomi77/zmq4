@@ -28,9 +28,10 @@ var (
 
 	// ErrPeerRefused matches, with errors.Is, the error of a handshake that the
 	// peer ended with an ERROR, such as a server that rejects the credentials.
-	// Connect returns it, and it is in [EventHandshakeFailed]. Seen there on a
-	// connection that was being re-established, it means that the socket has
-	// given up on the endpoint; see [WithReconnect].
+	// Connect returns it, and it is in [EventHandshakeFailed]. Seen there on an
+	// attempt made in the background, by [WithConnectRetry] or to re-establish a
+	// connection, it means that the socket has given up on the endpoint; see
+	// [WithReconnect].
 	ErrPeerRefused = conn.ErrPeerRefused
 
 	// ErrDuplicateIdentity is returned by ROUTER.Connect when the peer reached
