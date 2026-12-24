@@ -350,7 +350,7 @@ func stressFreeTCP() string {
 type stressSink struct {
 	r       *stressRun
 	name    string
-	ordered bool // single consumer: order per stream is checked
+	ordered bool // single consumer and no kills: order per stream is checked
 
 	mu    sync.Mutex
 	last  map[string]int
@@ -875,7 +875,7 @@ func stressPipeline(r *stressRun, rng *rand.Rand) string {
 
 	nw := &stressNet{r: r, tcp: c.tcp, proxied: c.proxied}
 	pull := zmq4.NewPULL(r.opts(c, "pull", stressDrain)...)
-	sink := r.sink("pull", c.consumers == 1)
+	sink := r.sink("pull", c.consumers == 1 && c.kills == 0)
 	pullGone := &atomic.Bool{}
 
 	type sender struct {
@@ -1026,7 +1026,7 @@ func stressDealer(r *stressRun, rng *rand.Rand) string {
 		ro = append(ro, zmq4.WithRouterHandover())
 	}
 	router := zmq4.NewROUTER(ro...)
-	atRouter := r.sink("router", c.consumers == 1)
+	atRouter := r.sink("router", c.consumers == 1 && c.kills == 0)
 
 	type dealer struct {
 		s     *zmq4.DEALER
@@ -1053,7 +1053,7 @@ func stressDealer(r *stressRun, rng *rand.Rand) string {
 		if explicit {
 			o = append(o, zmq4.WithIdentity([]byte("id-"+st.name)))
 		}
-		d := &dealer{st: st, s: zmq4.NewDEALER(o...), echo: r.sink("echo-"+st.name, c.consumers == 1), ready: make(chan struct{})}
+		d := &dealer{st: st, s: zmq4.NewDEALER(o...), echo: r.sink("echo-"+st.name, c.consumers == 1 && c.kills == 0), ready: make(chan struct{})}
 		if routerBinds {
 			d.conn = sharedConn
 		} else {
@@ -1489,7 +1489,7 @@ func stressPair(r *stressRun, rng *rand.Rand) string {
 		if st.mode == stressLingerClose {
 			st.mode = stressDrain
 		}
-		return &end{st: st, s: zmq4.NewPAIR(r.opts(c, st.name, st.mode)...), sink: r.sink("pair-"+n, true)}
+		return &end{st: st, s: zmq4.NewPAIR(r.opts(c, st.name, st.mode)...), sink: r.sink("pair-"+n, c.kills == 0)}
 	}
 	a, b := mk("A"), mk("B")
 	if a.st.mode == stressAbrupt && b.st.mode == stressAbrupt {

@@ -87,7 +87,7 @@ func stressChurnSink(r *stressRun, rng *rand.Rand) string {
 	if !r.bind("sink", sinkSock, addr) {
 		return desc
 	}
-	sink := r.sink("sink", c.consumers == 1)
+	sink := r.sink("sink", c.consumers == 1 && c.kills == 0)
 	stop := make(chan struct{})
 	var consumers sync.WaitGroup
 	for i := 0; i < c.consumers; i++ {

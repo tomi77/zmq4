@@ -1,6 +1,10 @@
 package zmq4
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/tomi77/zmq4/internal/conn"
+)
 
 var (
 	// ErrClosed is returned by any socket operation after the socket is closed.
@@ -21,6 +25,13 @@ var (
 	// the socket's role: by Bind with a client-side option, and by Connect with
 	// a server-side one.
 	ErrSecurityMismatch = errors.New("zmq4: security option not valid for this role")
+
+	// ErrPeerRefused matches, with errors.Is, the error of a handshake that the
+	// peer ended with an ERROR, such as a server that rejects the credentials.
+	// Connect returns it, and it is in [EventHandshakeFailed]. Seen there on a
+	// connection that was being re-established, it means that the socket has
+	// given up on the endpoint; see [WithReconnect].
+	ErrPeerRefused = conn.ErrPeerRefused
 
 	// ErrDuplicateIdentity is returned by ROUTER.Connect when the peer reached
 	// announces an identity that another peer of the socket holds. See

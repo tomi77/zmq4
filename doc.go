@@ -19,7 +19,7 @@
 //
 // Pipeline pattern (RFC 30):
 //
-//   - [PUSH] — push socket (round-robin send; blocks until a peer is ready)
+//   - [PUSH] — push socket (round-robin send; blocks while no peer has room)
 //   - [PULL] — pull socket (fair-queue recv; no send)
 //
 // Exclusive-pair pattern (RFC 31):

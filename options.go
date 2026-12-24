@@ -7,9 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tomi77/zmq4/curve"
 	"github.com/tomi77/zmq4/internal/conn"
 	"github.com/tomi77/zmq4/internal/security"
-	"github.com/tomi77/zmq4/internal/security/curve"
+	seccurve "github.com/tomi77/zmq4/internal/security/curve"
 	"github.com/tomi77/zmq4/internal/security/null"
 	"github.com/tomi77/zmq4/internal/security/plain"
 	"github.com/tomi77/zmq4/internal/wire"
@@ -200,9 +201,13 @@ func WithCURVE(opts curve.ClientOptions) Option {
 	opts.Rand = lockedRand(opts.Rand)
 	return func(cfg *socketConfig) {
 		cfg.clientMechFactory = func(socketType string) (security.ClientMechanism, error) {
-			o := opts
-			o.LocalMetadata = toWireMetadata(cfg.localMeta(socketType))
-			return curve.NewClient(o)
+			return seccurve.NewClient(seccurve.ClientOptions{
+				ServerKey:     opts.ServerKey,
+				OurPublicKey:  opts.OurPublicKey,
+				OurSecretKey:  opts.OurSecretKey,
+				LocalMetadata: toWireMetadata(cfg.localMeta(socketType)),
+				Rand:          opts.Rand,
+			})
 		}
 		cfg.serverMechFactory = func(socketType string) (security.Mechanism, error) {
 			return nil, ErrSecurityMismatch
@@ -222,9 +227,13 @@ func WithCURVEServer(opts curve.ServerOptions) Option {
 	opts.Rand = lockedRand(opts.Rand)
 	return func(cfg *socketConfig) {
 		cfg.serverMechFactory = func(socketType string) (security.Mechanism, error) {
-			o := opts
-			o.LocalMetadata = toWireMetadata(cfg.localMeta(socketType))
-			return curve.NewServer(o)
+			return seccurve.NewServer(seccurve.ServerOptions{
+				OurPublicKey:  opts.OurPublicKey,
+				OurSecretKey:  opts.OurSecretKey,
+				LocalMetadata: toWireMetadata(cfg.localMeta(socketType)),
+				Authorizer:    opts.Authorizer,
+				Rand:          opts.Rand,
+			})
 		}
 		cfg.clientMechFactory = func(socketType string) (security.ClientMechanism, error) {
 			return nil, ErrSecurityMismatch
@@ -345,13 +354,17 @@ func WithHeartbeat(interval, timeout time.Duration) Option {
 // own subscriptions for the one after it. So if a connection breaks before the
 // peer has repeated all of them, the rest are not covered on the next.
 //
+// A lost connection can take many messages with it: all that was written to it
+// and had not reached the peer, however long ago Send returned. Only what had
+// not been written yet is sent over the next connection.
+//
 // No order is promised across a reconnect: a peer may hand over messages of the
 // old and of the new connection interleaved. The socket reconnects by itself, so
 // code that also calls Connect again after a loss ends up with duplicate
 // connections and duplicate messages.
 //
 // A peer that answers the handshake of a reconnect with an ERROR has refused the
-// socket, which then stops reconnecting to that endpoint and drops what it had
+// socket (its [EventHandshakeFailed] matches [ErrPeerRefused]), which then stops reconnecting to that endpoint and drops what it had
 // queued for it, until Connect is called again. A ZAP refusal is such an answer,
 // including a 500 for a handler that failed only for the moment. A ZAP status
 // 300 and a connection closed without ERROR are retried.
@@ -445,6 +458,10 @@ func WithZAPDomain(r *zmqzap.Router, domain string) Option {
 // peer or of a connection has no scheme such as tcp://, and for an accepted ipc
 // connection it does not tell peers apart. EventAcceptFailed has the address of
 // the listener, also without a scheme.
+//
+// Give each socket a channel of its own. Of sockets that share one, the first to
+// be closed closes it, and the others report nothing from then on. Do not pass a channel
+// that a socket has closed to another one.
 //
 // The caller owns ch and must not close it. Events are dropped without blocking
 // when ch is full; use a buffered channel sized to the expected burst. A nil ch

@@ -670,6 +670,8 @@ func (p *pipe) deliver(pm pipeMsg, closeCh <-chan struct{}) bool {
 		// Lingering: wait until the peer makes room, unless it is closing too.
 		select {
 		case peer.inCh <- msg:
+		case <-p.inprocLink.closed:
+			return false
 		case <-p.abort:
 			return false
 		case <-peer.socketCloseCh:

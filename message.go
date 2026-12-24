@@ -1,7 +1,11 @@
 package zmq4
 
 // Message is an ordered sequence of message parts.
-// Each part is an owned byte slice; callers may retain and mutate freely.
+// Send does not copy the parts: after it, the sender must neither change them nor
+// use their arrays for anything else, since they may still be queued, and over
+// inproc the receiver gets the very same arrays. Use Clone to keep a copy. A
+// received Message belongs to the receiver, except that over inproc the sender
+// may still hold the arrays.
 // ZMTP has no way to send a message without parts. REQ and REP send one empty
 // part instead, which the peer receives; the others deliver nothing, though
 // Send succeeds. Send an empty part to signal something without content.

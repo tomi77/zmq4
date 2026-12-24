@@ -89,11 +89,8 @@ type socketBase struct {
 	listeners   []net.Listener
 	listenersMu sync.Mutex
 
-	// monitorMu guards monitorSealed. emit holds a read lock while sending;
-	// close() sets monitorSealed=true and closes the channel under a write
-	// lock. This prevents a concurrent emit from racing with close(monitorCh).
-	monitorMu     sync.RWMutex
-	monitorSealed bool
+	// monitor is nil without WithMonitor.
+	monitor *monitor
 
 	// postHandshake, when non-nil, is called by addConn instead of the
 	// default newPipe path. The compatibility check always runs first.
@@ -138,29 +135,17 @@ type socketBase struct {
 func newSocketBase(cfg *socketConfig) socketBase {
 	return socketBase{
 		cfg:     cfg,
+		monitor: openMonitor(cfg.monitorCh),
 		pipes:   newPipeSet(),
 		closeCh: make(chan struct{}),
 		abortCh: make(chan struct{}),
 	}
 }
 
-// emit sends ev to the monitor channel if one is configured and not yet
-// sealed. Non-blocking: events are silently dropped when the channel is full.
-// Holds monitorMu.RLock so it cannot race with the close(monitorCh) in
-// close() which holds the write lock.
+// emit sends ev to the monitor channel, if there is one that is still open.
+// Non-blocking: events are silently dropped when the channel is full.
 func (sb *socketBase) emit(ev SocketEvent) {
-	if sb.cfg.monitorCh == nil {
-		return
-	}
-	sb.monitorMu.RLock()
-	defer sb.monitorMu.RUnlock()
-	if sb.monitorSealed {
-		return
-	}
-	select {
-	case sb.cfg.monitorCh <- ev:
-	default:
-	}
+	sb.monitor.send(ev)
 }
 
 // bind opens a listener on endpoint and launches a background acceptor
@@ -497,23 +482,7 @@ func (sb *socketBase) close() {
 		// A pipe that was lost while lingering is not among them, and its reader
 		// may still have to report it.
 		sb.pipes.readers.Wait()
-		// Seal the monitor channel. Acquire the write lock to block any
-		// concurrent emit() calls (e.g. from a readLoop's onDisconnect that
-		// fired just before closeCh was observed as closed). Once monitorSealed
-		// is set, subsequent emit calls bail out under the read lock, preventing
-		// sends to the closed channel.
-		if sb.cfg.monitorCh != nil {
-			sb.monitorMu.Lock()
-			if !sb.monitorSealed {
-				select {
-				case sb.cfg.monitorCh <- SocketEvent{Type: EventMonitorStopped}:
-				default:
-				}
-				sb.monitorSealed = true
-				close(sb.cfg.monitorCh)
-			}
-			sb.monitorMu.Unlock()
-		}
+		sb.monitor.close()
 	})
 }
 

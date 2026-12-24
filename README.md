@@ -12,7 +12,13 @@ turns it off. Code that calls `Connect` again after a loss has to stop doing so
 (or turn reconnecting off), or it gets duplicate connections and messages. No
 order is promised across a reconnect.
 
-After a peer answers the handshake of a reconnect with an `ERROR`, the socket
+Losing a connection can lose many messages, not only the one being sent: all
+that the operating system had accepted and not yet delivered. Only what had not
+been written is sent over the next connection, so use your own acknowledgements
+where every message matters.
+
+After a peer answers the handshake of a reconnect with an `ERROR`, reported as an
+`EventHandshakeFailed` matching `ErrPeerRefused`, the socket
 stops reconnecting to that endpoint and drops what it had queued for it, until
 `Connect` is called again. A ZAP status `300` and a connection closed without
 `ERROR` are retried, but a `500`, also for a passing failure of the handler,
