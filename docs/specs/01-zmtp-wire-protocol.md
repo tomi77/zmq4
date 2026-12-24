@@ -411,6 +411,13 @@ site (it knows whether the underlying buffer outlives the frame). `Clone`
 gives that decision a single, greppable call site instead of ad-hoc
 `append([]byte(nil), body...)` scattered across higher layers.
 
+**Amendment (2026-12-24).** `FrameWriter` also writes many frames at once:
+`Queue` encodes a frame, `Flush` writes all of them and returns the number of
+bytes written. Bodies up to 4 KiB are copied into the writer's buffer; a larger
+one is referenced until `Flush` returns and must not change before that.
+`Queued` and `Discard` report and drop what is waiting, and `Trim` releases a
+buffer grown beyond 16 KiB.
+
 ## 8. State machines
 
 None. F1 is a stateless codec.

@@ -114,6 +114,13 @@ Each peer has a send queue and a receive queue, 1000 messages each by default
 what a peer can make you hold, `WithMaxFrameSize` limits each frame (32 MiB by
 default) and `WithMaxMessageSize` a whole message (unlimited by default).
 
+A peer's writer takes several queued messages at once and writes them together:
+at most 64, 64 KiB, and an eighth of the send queue, and it never waits for more.
+Those it has taken no longer count against the limit, so up to that many more
+than `WithSndHWM` can be on their way to one peer; queues shorter than 16 are
+written one message at a time. If the connection breaks, the messages of which
+nothing was written stay queued where the queue itself does.
+
 `PUSH`, `DEALER` and `REQ` pass over a peer whose send queue is full, so one that
 stops reading does not hold up the others; what follows applies to them once
 every queue is full. When a send queue is full, `PUB` and `XPUB` drop the message
@@ -271,13 +278,15 @@ that announces it, unless `WithRouterHandover` lets the newcomer take over.
 
 ## Benchmarks
 
-Measured on Apple M1 (darwin/arm64), Go 1.24.
+Measured on Apple M1 (darwin/arm64), Go 1.27.
 Compared against [go-zeromq/zmq4](https://github.com/go-zeromq/zmq4) v0.17.0 and [pebbe/zmq4](https://github.com/pebbe/zmq4) v1.4.0 (cgo wrapper over libzmq 4.3.5).
 `go-zeromq` and `pebbe` support TCP only (inproc skipped).
 
-Each benchmark pattern runs in its own process (`-benchtime=3s -count=5`) so accumulated
-GC pressure from earlier runs cannot skew later results. Numbers are medians across the 5
-runs. Use `benchmarks/scripts/bench.sh` to reproduce.
+Each pattern and message size runs in its own process (`-benchtime=3s -count=3`) so
+accumulated GC pressure from earlier runs cannot skew later results. Numbers are medians
+across the 3 runs; the `pebbe` column comes from a separate run on the same machine.
+PAIR and PUSH/PULL stop the clock only after the receiver has every message.
+Use `benchmarks/scripts/bench.sh` to reproduce.
 
 ```
 cd benchmarks && ./scripts/bench.sh           # tomi77 + go-zeromq
@@ -288,53 +297,63 @@ cd benchmarks && ./scripts/bench.sh -tags libzmq  # include pebbe (requires libz
 
 | Message size | tomi77 inproc | tomi77 tcp | go-zeromq tcp | pebbe tcp |
 |---|--:|--:|--:|--:|
-| 64 B   |         197 |    26.5 |     8.8 |   174   |
-| 1 KiB  |       3 119 |   406   |   134   | 1 434   |
-| 64 KiB |     203 000 | 5 540   | 3 923   | 3 445   |
-| 1 MiB  | 3 252 000 † | 8 009   | 5 888   | 4 844   |
+| 64 B   | 239 | 213 | 8.2 | 184 |
+| 1 KiB  | 3 772 | 1 526 | 126 | 1 406 |
+| 64 KiB | 243 000 | 4 468 | 3 633 | 3 162 |
+| 1 MiB  | 3 991 000 † | 6 968 | 7 298 | 4 546 |
 
 ### PUSH/PULL · one-way throughput (MB/s)
 
 | Message size | tomi77 inproc | tomi77 tcp | go-zeromq tcp | pebbe tcp |
 |---|--:|--:|--:|--:|
-| 64 B   |         189 |    23.7 |     8.9 |   175   |
-| 1 KiB  |       3 087 |   372   |   134   | 1 367   |
-| 64 KiB |     194 000 | 5 182   | 3 442   | 3 326   |
-| 1 MiB  | 3 089 000 † | 6 528   | 7 022   | 4 849   |
+| 64 B   | 219 | 195 | 7.2 | 182 |
+| 1 KiB  | 3 519 | 1 447 | 112 | 1 399 |
+| 64 KiB | 226 000 | 4 320 | 3 298 | 3 140 |
+| 1 MiB  | 3 402 000 † | 6 097 | 6 479 | 4 513 |
 
 ### PUB/SUB · send-side throughput (MB/s) ‡
 
 | Message size | tomi77 inproc | tomi77 tcp | go-zeromq tcp | pebbe tcp |
 |---|--:|--:|--:|--:|
-| 64 B   |   598   |   340   |    95   |   402   |
-| 1 KiB  | 2 618   | 1 133   |   980   | 3 496   |
-| 64 KiB | 7 308   | 5 570   | 1 934   | 5 204   |
-| 1 MiB  | 6 293   | 9 600   | 1 916   | 4 593   |
+| 64 B   | 431 | 359 | 90 | 412 |
+| 1 KiB  | 1 821 | 1 767 | 881 | 3 546 |
+| 64 KiB | 6 222 | 5 484 | 3 027 | 5 448 |
+| 1 MiB  | 10 749 | 10 614 | 4 329 | 6 225 |
+
+### PUB/SUB · messages delivered per second (share dropped)
+
+| Message size | tomi77 inproc | tomi77 tcp | go-zeromq tcp | pebbe tcp |
+|---|--:|--:|--:|--:|
+| 64 B   | 2.11 M (69%) | 2.55 M (56%) | 177 k (0%) | 333 k (95%) |
+| 1 KiB  | 622 k (65%) | 750 k (57%) | 146 k (0%) | 333 k (90%) |
+| 64 KiB | 81 k (15%) | 46 k (45%) | 21 k (0%) | 40 k (52%) |
+| 1 MiB  | 5.9 k (40%) | 3.3 k (66%) | 1.8 k (0%) | 3.8 k (34%) |
 
 † Inproc messages are delivered as Go channel values without copying bytes through
 the wire — the reported MB/s reflects message-rate × size and is not bounded by memory
 bandwidth.  
-‡ PUB drops messages when the outbound queue is full; numbers reflect send-side rate and
-have high run-to-run variance (±2×) due to the interaction between drop policy and
-goroutine scheduling.
+‡ `tomi77` and `pebbe` drop messages when a subscriber's queue is full, so the send-side
+rate says how fast `Send` returns, not how much arrives; compare the delivered table.
+`go-zeromq` dropped nothing in these runs.
+PUB/SUB rates can vary between runs by almost 2×, so treat single cells with care.
 
 ### REQ/REP · round-trip latency (µs/op)
 
 | Message size | tomi77 inproc | tomi77 tcp | go-zeromq tcp | pebbe tcp |
 |---|--:|--:|--:|--:|
-| 64 B   |  1.37 |  27.5 |  36.7 |   84.8 |
-| 1 KiB  |  1.35 |  28.1 |  40.2 |   88.7 |
-| 64 KiB |  1.33 |  53.4 |  66.4 |  132.4 |
-| 1 MiB  |  1.33 | 293   | 276   |  510   |
+| 64 B   | 1.57 | 32.7 | 45.8 | 91.7 |
+| 1 KiB  | 1.56 | 33.6 | 47.2 | 91.2 |
+| 64 KiB | 1.56 | 65.6 | 74.1 | 146 |
+| 1 MiB  | 1.58 | 340 | 341 | 533 |
 
 ### Heap allocations per operation (tcp)
 
 | Pattern   | tomi77 | go-zeromq | pebbe |
 |---|--:|--:|--:|
-| PAIR      |  3 | 26 | 1 |
-| PUSH/PULL |  3 | 26 | 1 |
-| PUB/SUB   | 4–5 | 10–17 | 2–3 |
-| REQ/REP   |  8 | 32 | 4 |
+| PAIR      | 3 | 26 | 2 |
+| PUSH/PULL | 3 | 26 | 2 |
+| PUB/SUB   | 4–5 | 10–12 | 2–3 |
+| REQ/REP   | 6–7 | 32 | 4 |
 
 ## Non-goals (for now)
 

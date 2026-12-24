@@ -41,6 +41,7 @@ type Conn struct {
 	closed      atomic.Bool
 	pongPending atomic.Bool
 	msgFrames   [wire.MsgMaxFrames]wire.Frame // scratch for WriteMsg, used under writeMu
+	starts      []int                         // scratch for WriteBatch, used under writeMu
 
 	live *liveness     // nil on inproc connections
 	stop chan struct{} // stops sendPings; nil if we send none
@@ -224,6 +225,56 @@ func (c *Conn) WriteMsg(prefix, body [][]byte) error {
 		k++
 	}
 	return c.fw.WriteMsg(frames)
+}
+
+// Outgoing is one message of a batch: Prefix followed by Body.
+type Outgoing struct{ Prefix, Body [][]byte }
+
+// WriteBatch writes messages at once, as WriteMsg would one by one. idle says
+// that nothing waits to be written after them, so that memory grown by a burst
+// can be released. After an
+// error, untouched is the index of the first message of which not a byte was
+// written; those from there on can be sent over another connection.
+func (c *Conn) WriteBatch(msgs []Outgoing, idle bool) (untouched int, err error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	c.starts = c.starts[:0]
+	for _, m := range msgs {
+		c.starts = append(c.starts, c.fw.Queued())
+		total := len(m.Prefix) + len(m.Body)
+		k := 0
+		for _, parts := range [2][][]byte{m.Prefix, m.Body} {
+			for _, part := range parts {
+				k++
+				out, err := c.mech.Wrap(wire.Frame{Kind: wire.FrameMessage, More: k < total, Body: part})
+				if err == nil {
+					err = c.fw.Queue(out)
+				} else {
+					err = fmt.Errorf("conn: mech.Wrap: %w", err)
+				}
+				if err != nil {
+					c.fw.Discard()
+					return 0, err
+				}
+			}
+		}
+	}
+	n, err := c.fw.Flush()
+	if idle {
+		c.fw.Trim()
+	}
+	if err == nil {
+		return len(msgs), nil
+	}
+	for i, start := range c.starts {
+		if start >= n {
+			return i, err
+		}
+	}
+	return len(msgs), err
 }
 
 // WriteFrame writes one post-handshake application frame. Goroutine-safe

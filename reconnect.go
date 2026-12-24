@@ -29,11 +29,13 @@ type endpoint struct {
 	// queue. For pipes these are guarded by the pipeSet's lock.
 	outCh    chan pipeMsg
 	outReady chan struct{}
+	held     *heldQueue
 	identity []byte // the peer's identity on the last connection
 	explicit bool   // whether the peer chose it
 
 	// The same for a publisher: its queue and what it is filtered by.
 	pubOut    chan Message
+	pubHeld   *heldQueue
 	pubFilter *topicFilter
 }
 
@@ -70,7 +72,8 @@ func (sb *socketBase) manage(ep *endpoint, l link) {
 func (sb *socketBase) queued(ep *endpoint) bool {
 	sb.pipes.mu.Lock()
 	defer sb.pipes.mu.Unlock()
-	return len(ep.outCh) > 0 || len(ep.pubOut) > 0
+	return len(ep.outCh) > 0 || len(ep.pubOut) > 0 ||
+		ep.held != nil && ep.held.len() > 0 || ep.pubHeld != nil && ep.pubHeld.len() > 0
 }
 
 // keepConnected dials ep again each time its connection is lost. While the
@@ -213,13 +216,13 @@ func (ep *endpoint) takeOver(p *pipe) {
 	switch {
 	case ep.outCh == nil:
 	case ep.socketType != "ROUTER":
-		p.outCh, p.outReady = ep.outCh, ep.outReady
+		p.outCh, p.outReady, p.held = ep.outCh, ep.outReady, ep.held
 	case explicit == ep.explicit && (!explicit || string(id) == string(ep.identity)):
-		p.outCh, p.outReady = ep.outCh, ep.outReady
+		p.outCh, p.outReady, p.held = ep.outCh, ep.outReady, ep.held
 		p.identity = ep.identity
 	}
 	// Otherwise ROUTER finds another peer at this address: the queue was routed
 	// to the old one.
-	ep.outCh, ep.outReady = p.outCh, p.outReady
+	ep.outCh, ep.outReady, ep.held = p.outCh, p.outReady, p.held
 	ep.identity, ep.explicit = p.identity, explicit
 }

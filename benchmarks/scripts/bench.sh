@@ -38,8 +38,8 @@ for bench in "${BENCHES[@]}"; do
       -benchtime="$BENCHTIME" \
       -benchmem \
       -count="$COUNT" \
-      "${EXTRA_FLAGS[@]}" \
-      . 2>/dev/null \
+      ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+      . \
       | grep -v '^ok\|^PASS\|^FAIL' \
       | tee -a "$OUTFILE"
   done

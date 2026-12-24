@@ -386,6 +386,9 @@ func (cfg *socketConfig) connOptions() []conn.Option {
 }
 
 // WithSndHWM sets the outbound pipe queue capacity. Panics if n <= 0.
+//
+// The writer of a connection takes several queued messages at once, at most 64,
+// 64 KiB and an eighth of n. Those no longer count against the limit.
 func WithSndHWM(n int) Option {
 	if n <= 0 {
 		panic("zmq4: WithSndHWM: n must be > 0")

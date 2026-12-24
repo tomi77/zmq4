@@ -96,6 +96,11 @@ type pipe struct {
 	broken     chan struct{}
 	brokenOnce sync.Once
 
+	// held keeps what the writer took off outCh and has not written; it goes
+	// wherever outCh goes.
+	held  *heldQueue
+	batch batch // the writer's
+
 	// ep is set on pipes of an outgoing connection that is kept alive; retain
 	// says that its send queue survives the connection. parked marks the entry
 	// that holds such a queue while there is no connection: it has no conn and no
@@ -133,6 +138,7 @@ func newPipe(c *conn.Conn, identity []byte, sndHWM, rcvHWM int, overflow Overflo
 		identity:  identity,
 		inCh:      make(chan Message, rcvHWM),
 		outCh:     make(chan pipeMsg, sndHWM),
+		held:      &heldQueue{},
 		overflow:  overflow,
 		inReady:   make(chan struct{}, 1),
 		outReady:  make(chan struct{}, 1),
@@ -383,28 +389,17 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 		if p.isBroken() {
 			return
 		}
-		select {
-		case pm := <-p.outCh:
-			p.freed()
-			if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-				p.writeFailed(ps, err)
+		// What a connection before this one did not get to goes first.
+		if p.held.len() > 0 {
+			if !p.writeQueued(ps, nil) {
 				return
 			}
-			// Opportunistic drain: process any messages already waiting in
-			// outCh without returning to the outer select (which yields to
-			// the scheduler).
-		drain:
-			for !p.isBroken() {
-				select {
-				case pm = <-p.outCh:
-					p.freed()
-					if err := sendFrames(p.conn, pm.prefix, pm.body); err != nil {
-						p.writeFailed(ps, err)
-						return
-					}
-				default:
-					break drain
-				}
+			continue
+		}
+		select {
+		case pm := <-p.outCh:
+			if !p.writeQueued(ps, &pm) {
+				return
 			}
 		case <-p.done:
 			return
@@ -415,6 +410,44 @@ func (p *pipe) writeLoop(ps *pipeSet, closeCh <-chan struct{}) {
 			return
 		}
 	}
+}
+
+// gather fills the batch with what is held, first, if given, and what is queued.
+// It reports whether there is anything to write.
+func (p *pipe) gather(first *pipeMsg) bool {
+	limit := batchLimit(cap(p.outCh))
+	p.batch.takeHeld(p.held, limit)
+	taken := false
+	if first != nil {
+		p.batch.add(first.prefix, first.body)
+		taken = true
+	}
+	for p.held.len() == 0 && !p.batch.full(limit) {
+		select {
+		case pm := <-p.outCh:
+			p.batch.add(pm.prefix, pm.body)
+			taken = true
+			continue
+		default:
+		}
+		break
+	}
+	if taken {
+		p.freed()
+	}
+	return len(p.batch.msgs) > 0
+}
+
+// writeQueued writes one batch. It reports false if the writer has to stop.
+func (p *pipe) writeQueued(ps *pipeSet, first *pipeMsg) bool {
+	if !p.gather(first) {
+		return true
+	}
+	if err := p.batch.write(p.conn, p.held, p.retain, len(p.outCh) == 0); err != nil {
+		p.writeFailed(ps, err)
+		return false
+	}
+	return true
 }
 
 // awaitPeer holds the queue back until the peer is known to have taken the
@@ -552,12 +585,7 @@ func (p *pipe) flush() {
 			return
 		default:
 		}
-		select {
-		case pm := <-p.outCh:
-			if sendFrames(p.conn, pm.prefix, pm.body) != nil {
-				return
-			}
-		default:
+		if !p.gather(nil) || p.batch.write(p.conn, p.held, p.retain, len(p.outCh) == 0) != nil {
 			return
 		}
 	}
@@ -789,6 +817,8 @@ type pipeSet struct {
 	pipes []*pipe
 	byID  map[string]*pipe // identity → pipe; O(1) lookup for ROUTER routing
 	robin int
+	// turn is where recvQueued looks first.
+	turn  int
 	added chan struct{}
 	room  roomSignal
 
@@ -804,6 +834,28 @@ func newPipeSet() *pipeSet {
 	}
 }
 
+// recvQueued takes a queued message without waiting. It starts after the pipe it
+// took from last, so that the pipes take turns. A closed queue is left to the
+// caller's blocking wait.
+func (ps *pipeSet) recvQueued() (Message, *pipe) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	n := len(ps.pipes)
+	for i := range n {
+		at := (ps.turn + i) % n
+		p := ps.pipes[at]
+		select {
+		case msg, ok := <-p.inCh:
+			if ok {
+				ps.turn = at + 1
+				return msg, p
+			}
+		default:
+		}
+	}
+	return nil, nil
+}
+
 func (ps *pipeSet) add(p *pipe) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -812,7 +864,7 @@ func (ps *pipeSet) add(p *pipe) {
 		if p.retain {
 			p.ep.takeOver(p)
 		} else {
-			p.ep.outCh = nil
+			p.ep.outCh, p.ep.held = nil, nil
 		}
 	}
 	p.room = &ps.room // before the writer starts
@@ -897,7 +949,7 @@ func (ps *pipeSet) park(p *pipe) {
 	p.handedOver = true
 	ps.parked = append(ps.parked, &pipe{
 		ep: p.ep, parked: true, identity: p.identity, overflow: p.overflow,
-		outCh: p.outCh, outReady: p.outReady,
+		outCh: p.outCh, outReady: p.outReady, held: p.held,
 		done: make(chan struct{}), broken: make(chan struct{}),
 	})
 	// Wake a Send that found nothing to send to before this.

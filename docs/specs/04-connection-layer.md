@@ -697,6 +697,13 @@ guarantee across the closed-check and the syscall — the
 `writeMu`/`closed` pair only serialises *between* WriteFrame calls,
 not against Close.
 
+**Amendment (2026-12-24).** `WriteBatch` writes several messages under one hold
+of the write mutex, with one write. Frame headers and bodies up to 4 KiB are
+gathered in one buffer; larger bodies are passed to `net.Buffers` uncopied. After
+an error it reports the first message of which not a byte was written, and the
+socket layer writes that one and those after it on the next connection, if the
+queue is kept. A PING or PONG waits for at most one batch.
+
 ### 6.6 Context cancellation watcher
 
 Both constructors run for the duration of the handshake. To honour
