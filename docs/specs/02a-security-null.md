@@ -330,3 +330,6 @@ and its client does not recognise a correct one. The `User-Id` of an accepting r
 `zap.Client.AuthenticateContext` gives up when its context is done, and the
 router does not hand such a request to the handler. The server binds it to the
 handshake timeout. A client that leaves earlier is not noticed until then.
+
+**Amendment (2026-12-24).** A `NULL` greeting carries `as-server = 0` on both
+sides, as RFC 37 requires.

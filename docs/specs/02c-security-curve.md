@@ -193,6 +193,12 @@ Where:
 command frame and plaintext commands. libzmq rejects all of these. CURVE
 connections are therefore **not wire-compatible with v1.0.0**.
 
+**Amendment (2026-12-24).** A `MESSAGE` with a flag other than MORE or COMMAND
+is rejected. A server rejects a client long-term key that is not in canonical
+form (not below 2^255-19), and an `INITIATE` whose short nonce is lower than that
+of `HELLO` or equal to it. The
+nonces of a peer's `MESSAGE` commands count on from its `INITIATE` or `READY`.
+
 - All short-nonce fields encode the 64-bit counter as **big-endian
   uint64** on the wire (matching libzmq; see §5.5).
 - All long-nonce fields (16 OCTET) carry uniformly random bytes

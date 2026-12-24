@@ -14,6 +14,9 @@ Each stage is its own pull request: frame limit, heartbeat, reconnect, README.
 - The `inproc` fast path does not frame messages, so the limit does not apply.
 - The buffer is allocated from the size the peer declares.
 
+**Amendment (2026-12-24).** The buffer grows as the body arrives. The limit is
+for message frames; commands may be up to 64 bytes even if `n` is lower.
+
 ## 2. `WithHeartbeat(interval, timeout)`
 
 - Off by default. Lives in `internal/conn`, so it covers every socket type.
@@ -82,3 +85,9 @@ this library hands a `PING` to the application as a message.
 Over `inproc`, the two ends of a connection share one record of whether they
 link their pipes. An end that fails or gives up declines by closing, so the
 other one never waits for it.
+
+**Amendment (2026-12-24).** Not every handshake failure is retried. After a peer
+answers a reconnect's handshake with `ERROR`, the endpoint is given up and what
+was queued for it is dropped, until `Connect` is called again. ZAP 300 (no
+`ERROR` is sent) and a connection closed without one are retried. A publisher's
+inherited filter is emptied one handshake timeout after the new handshake.

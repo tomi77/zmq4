@@ -37,6 +37,9 @@ What F5c explicitly does **not** do:
 - **No auto-reconnect.** Pipe death is handled identically to prior phases.
 - **No monitoring events.** F6.
 
+**Amendment (2026-12-24).** Heartbeat, auto-reconnect, high-water mark options
+and monitoring have since been added.
+
 Forbidden dependencies: none — L5 is the top layer. No `cgo`.
 
 ## 2. Mapping to RFCs

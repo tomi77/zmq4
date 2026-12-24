@@ -26,6 +26,8 @@ What F6c explicitly does **not** do:
 
 - **No `ConnectDelayed` / `ConnectRetried`.** Auto-reconnect is not implemented;
   these events require a retry loop that does not exist yet. Deferred to F6d or later.
+  **Amendment (2026-12-24):** auto-reconnect exists now. There are still no such
+  events; each attempt emits the usual connect and handshake events.
 - **No fan-out.** A single monitor channel per socket; caller builds fan-out if needed.
 - **No ZMQ-wire monitor socket.** The API is Go-native; no `inproc://` PAIR socket.
 - **No file descriptor events.** Not applicable in pure Go.

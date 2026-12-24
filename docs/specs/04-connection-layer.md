@@ -51,6 +51,9 @@ predates this). The PONG is written from a separate goroutine, at most one
 pending per connection, so the reader never waits behind a stalled writer. F5
 drops any other command frame it does not handle. Sending PINGs is still not
 implemented.
+
+**Amendment (2026-12-24).** Sending PINGs (`WithHeartbeat`) and reconnecting now
+exist; see `2026-12-22-reconnect-heartbeat-design.md`.
 - **No HWM.** Per-pipe queue size is a socket-layer concern (F5/F6).
 - **No goroutines after handshake.** Handshake spawns one short-lived
   context-watcher; it exits before `*Conn` is returned. Post-handshake
@@ -679,6 +682,10 @@ Per RFC 25 ("only MESSAGE commands are encrypted"), CURVE traffic
 commands (PING/PONG/SUBSCRIBE/CANCEL) must NOT be wrapped. F4 enforces
 this by skipping `mech.Wrap` for any FrameCommand. NULL/PLAIN are
 unaffected — their `Wrap` is a no-op alias either way.
+
+**Amendment (2026-12-24).** This was wrong. Commands go through `mech.Wrap` too:
+under CURVE they travel encrypted inside `MESSAGE` (see
+`02c-security-curve.md`).
 
 **Partial-write / Close race.** A concurrent `Close` may complete
 between the `closed` check (under `writeMu`) and the `fw.WriteFrame`
